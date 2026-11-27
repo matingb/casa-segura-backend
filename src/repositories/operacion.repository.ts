@@ -1222,11 +1222,11 @@ export class OperacionRepository {
   ) {
     for (const item of items) {
       const { rows } = await client.query(
-        `SELECT ps.costo_reposicion, ps.costo_reposicion_usd, ps.moneda_costo_reposicion, ps.margen_minimo,
-                p.nombre, psc.moneda_precio_efectiva
-         FROM public.producto_sucursal ps
+        `SELECT ps.costo_efectivo_ars AS costo_reposicion, ps.costo_efectivo_usd AS costo_reposicion_usd,
+                ps.moneda_costo_efectiva AS moneda_costo_reposicion, ps.margen_minimo,
+                p.nombre, ps.moneda_precio_efectiva
+         FROM public.producto_sucursal_catalogo ps
          JOIN public.producto p ON p.id = ps.producto_id
-         JOIN public.producto_sucursal_catalogo psc ON psc.id = ps.id
          WHERE ps.id = $1 AND ps.sucursal_id = $2 AND p.tenant_id = $3`,
         [item.producto_sucursal_id, sucursalId, tenantId]
       );

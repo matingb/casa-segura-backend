@@ -21,8 +21,8 @@ export interface MontosResueltos { precio?: PrecioResuelto; costo?: PrecioResuel
  */
 export async function escribirConMontos<T>(tenantId: string, montos: MontosCatalogo,
   guardar: (client: PoolClient, resueltos: MontosResueltos, contexto: ContextoMonetario) => Promise<T>,
-  sucursalId?: string): Promise<T> {
-  return withTransaction(async (client) => {
+  sucursalId?: string, transaccion?: PoolClient): Promise<T> {
+  const escribir = async (client: PoolClient) => {
     const cotizaciones = new CotizacionRepository();
     const contexto = sucursalId
       ? await cotizaciones.obtenerPorSucursal(tenantId, sucursalId, client)
@@ -31,7 +31,8 @@ export async function escribirConMontos<T>(tenantId: string, montos: MontosCatal
       ...('precio' in montos ? { precio: prepararPrecio(montos.precio ?? null, contexto) } : {}),
       ...('costo' in montos ? { costo: prepararCosto(montos.costo ?? null, contexto) } : {}),
     }, contexto);
-  });
+  };
+  return transaccion ? escribir(transaccion) : withTransaction(escribir);
 }
 
 /** Columnas a persistir para un monto resuelto: foto ARS, principal USD y moneda. */

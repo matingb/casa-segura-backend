@@ -15,7 +15,7 @@ describe('validarRangoCotizacion', () => {
     expect(sql).toContain('ars / $2::numeric >= 10000000000');
   });
 
-  it('revisa el precio heredado del producto y los costos solo en el PDV destino', async () => {
+  it('revisa los precios y costos efectivos del PDV destino, incluidos los heredados', async () => {
     const client = { query: vi.fn().mockResolvedValue({ rows: [{ fuera_de_rango: false }] }) } as any;
 
     await validarRangoCotizacion(client, 'tenant', '1300.000000', 'sucursal');
@@ -23,7 +23,7 @@ describe('validarRangoCotizacion', () => {
     const [sql, parametros] = client.query.mock.calls[0];
     expect(parametros).toEqual(['tenant', '1300.000000', 'sucursal']);
     expect(sql).toContain('p.precio_base_usd');
-    expect(sql).toContain('ps.costo_reposicion_usd');
+    expect(sql).toContain('ps.costo_efectivo_usd');
     expect(sql).toContain('ps.sucursal_id = $3');
     expect(sql).not.toContain('s.valor_dolar IS NULL');
   });

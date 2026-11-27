@@ -5,11 +5,13 @@ import { deleteProductImage, getPublicUrl, uploadProductImage } from './storage.
 import { pool } from '../config/db';
 import { SucursalAlcance } from './sucursal-alcance.service';
 import { CotizacionRepository } from '../repositories/cotizacion.repository';
+import { ProductoSucursalRepository } from '../repositories/producto-sucursal.repository';
 
 vi.mock('../repositories/producto.repository');
 vi.mock('./storage.service', () => ({ uploadProductImage: vi.fn(), getPublicUrl: vi.fn(), deleteProductImage: vi.fn() }));
 vi.mock('../config/db', () => ({ pool: { connect: vi.fn() } }));
 vi.mock('../repositories/cotizacion.repository');
+vi.mock('../repositories/producto-sucursal.repository');
 
 const duplicado = Object.assign(new Error('duplicate key value violates unique constraint'), {
   code: '23505',
@@ -150,6 +152,78 @@ describe('ProductoService: sucursales en el alta', () => {
   it.each([null, 'todas', ['invalida'], [null]])('rechaza una selección mal formada (%j)', async (sucursal_ids) => {
     await expect(service.createProducto({ ...data, sucursal_ids } as never, 'tenant', undefined, alcance))
       .rejects.toThrow('Seleccioná sucursales válidas.');
+    expect(ProductoRepository.prototype.create).not.toHaveBeenCalled();
+  });
+
+  const precio = { moneda_referencia: 'USD', importe_referencia: '10', cotizacion_version: 'pdv-1' } as const;
+  const costo = { moneda_referencia: 'ARS', importe_referencia: '5000', cotizacion_version: 'pdv-1' } as const;
+  const stock = [
+    { sucursal_id: ids[0], precio, costo, margen_minimo: 15, descuento: 0, cantidad_disponible: 27, stock_minimo: 5 },
+    { sucursal_id: ids[1] },
+  ];
+  const altaStock = { codigo: data.codigo, nombre: data.nombre, stock_sucursales: stock };
+
+  it('inserta stock con la cotización de la sucursal y guarda ambas filas en la transacción del producto', async () => {
+    vi.mocked(CotizacionRepository.prototype.obtenerPorSucursal).mockResolvedValue({
+      cotizacion_usd_ars: '1200.000000', cotizacion_version: 'pdv-1', actualizada_at: null,
+    });
+    vi.mocked(ProductoSucursalRepository.prototype.create).mockResolvedValue({ id: 'stock' });
+
+    await service.createProducto(altaStock, 'tenant', undefined, alcance);
+
+    expect(ProductoRepository.prototype.validarAccesoSucursales).toHaveBeenCalledWith(ids, 'tenant', 'auth', client, true);
+    expect(CotizacionRepository.prototype.obtenerPorSucursal).toHaveBeenCalledWith('tenant', ids[0], client);
+    expect(ProductoSucursalRepository.prototype.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      producto_id: 'p1', sucursal_id: ids[0], precio_venta_ars: '12000.00', precio_venta_usd: '10.0000',
+      moneda_precio_venta: 'USD', costo_reposicion: '5000.00', margen_minimo: 15, descuento: 0,
+      cantidad_disponible: 27, stock_minimo: 5,
+    }), 'tenant', client, ids);
+    expect(ProductoSucursalRepository.prototype.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      producto_id: 'p1', sucursal_id: ids[1], cantidad_disponible: 0, stock_minimo: 0,
+    }), 'tenant', client, ids);
+    expect(client.query.mock.calls.map(([sql]) => sql)).toEqual(['BEGIN', 'COMMIT']);
+  });
+
+  it('revierte el producto y el stock anterior si falla la inserción de una fila posterior', async () => {
+    vi.mocked(ProductoSucursalRepository.prototype.create).mockResolvedValueOnce({ id: 'primero' }).mockResolvedValueOnce(undefined);
+
+    await expect(service.createProducto({
+      ...altaStock, stock_sucursales: ids.map(sucursal_id => ({ sucursal_id })),
+    }, 'tenant', undefined, alcance)).rejects.toThrow('El producto o la sucursal no pertenecen al tenant actual.');
+
+    expect(ProductoSucursalRepository.prototype.create).toHaveBeenCalledTimes(2);
+    expect(client.query.mock.calls.map(([sql]) => sql)).toEqual(['BEGIN', 'ROLLBACK']);
+    expect(ProductoRepository.prototype.findById).not.toHaveBeenCalled();
+  });
+
+  it('valida el margen mínimo con el precio y el costo base cuando la fila no tiene importes propios', async () => {
+    vi.mocked(CotizacionRepository.prototype.obtener).mockResolvedValue({
+      cotizacion_usd_ars: '1000.000000', cotizacion_version: '3', actualizada_at: null,
+    });
+    vi.mocked(CotizacionRepository.prototype.obtenerPorSucursal).mockResolvedValue({
+      cotizacion_usd_ars: '1200.000000', cotizacion_version: 'pdv-1', actualizada_at: null,
+    });
+    vi.mocked(ProductoSucursalRepository.prototype.create).mockResolvedValue({ id: 'stock' });
+    vi.mocked(ProductoSucursalRepository.prototype.findById).mockResolvedValue({
+      precio_venta_ars_resuelto: '5400.00', precio_efectivo_usd: '4.5000', moneda_precio_efectiva: 'ARS',
+      costo_reposicion_ars_resuelto: '5000.00', costo_efectivo_usd: null, moneda_costo_efectiva: 'ARS', margen_minimo: '10.00',
+    });
+    await expect(service.createProducto({
+      ...altaStock, costo, stock_sucursales: [{ sucursal_id: ids[0], margen_minimo: 10 }],
+    }, 'tenant', undefined, alcance)).rejects.toThrow('El precio de venta ARS debe respetar el margen minimo');
+    expect(ProductoSucursalRepository.prototype.create).toHaveBeenCalledWith(
+      expect.not.objectContaining({ costo_reposicion: expect.anything() }), 'tenant', client, ids,
+    );
+    expect(client.query.mock.calls.map(([sql]) => sql)).toEqual(['BEGIN', 'ROLLBACK']);
+  });
+
+  it('rechaza PDV repetidos y cantidades fraccionarias antes de insertar el producto', async () => {
+    await expect(service.createProducto({
+      ...altaStock, stock_sucursales: [stock[0], stock[0]],
+    }, 'tenant', undefined, alcance)).rejects.toThrow('Configurá el stock una sola vez por punto de venta.');
+    await expect(service.createProducto({
+      ...altaStock, stock_sucursales: [{ ...stock[0], cantidad_disponible: 0.5 }],
+    }, 'tenant', undefined, alcance)).rejects.toThrow('La cantidad inicial debe ser un número entero');
     expect(ProductoRepository.prototype.create).not.toHaveBeenCalled();
   });
 });

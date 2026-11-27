@@ -158,7 +158,8 @@ export class ProductoController {
   ): Promise<void> => {
     try {
       const tenantId = await getTenantIdByAuthId(req.user!.id);
-      const alcance = req.body.sucursal_ids === undefined ? undefined : await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.body.sucursal_ids !== undefined || req.body.stock_sucursales !== undefined
+        ? await resolverSucursalAlcance(req.user!.id) : undefined;
       const producto = await this.productoService.createProducto(req.body, tenantId, req.file, alcance);
       res.status(201).json(successResponse(producto));
     } catch (error: unknown) {

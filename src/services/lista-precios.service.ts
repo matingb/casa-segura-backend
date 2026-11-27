@@ -107,10 +107,10 @@ export class ListaPreciosService {
       if (moneda === 'USD' && !contexto.cotizacion_usd_ars) throw new CatalogoError('Configurá el valor del dólar para evaluar precios USD.', 'COTIZACION_REQUERIDA');
       // Costo en la moneda del precio: mismo principal si coinciden, si no se
       // convierte con la cotización vigente.
-      const monedaCosto = row.moneda_costo_reposicion === 'USD' ? 'USD' : 'ARS';
-      const costoArs = costoArsVigente(monedaCosto, row.costo_reposicion, row.costo_reposicion_usd, contexto);
+      const monedaCosto = row.moneda_costo_efectiva === 'USD' ? 'USD' : 'ARS';
+      const costoArs = costoArsVigente(monedaCosto, row.costo_efectivo_ars, row.costo_efectivo_usd, contexto);
       const costoNativo = moneda === 'USD'
-        ? monedaCosto === 'USD' ? (row.costo_reposicion_usd == null ? null : new Dinero(row.costo_reposicion_usd))
+        ? monedaCosto === 'USD' ? (row.costo_efectivo_usd == null ? null : new Dinero(row.costo_efectivo_usd))
           : costoArs == null ? null : new Dinero(costoArs).div(contexto.cotizacion_usd_ars!)
         : costoArs == null ? null : new Dinero(costoArs);
       // Niveles generales (todos los clientes), con la misma resolución que ventas:

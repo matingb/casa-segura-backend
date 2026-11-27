@@ -1,6 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BusinessError } from '../utils/errors';
-import { validarCantidades, validarMargenMinimoConfiguracion } from './producto-sucursal.service';
+import { ProductoSucursalService, validarCantidades, validarMargenMinimoConfiguracion } from './producto-sucursal.service';
+import { ProductoSucursalRepository } from '../repositories/producto-sucursal.repository';
+import { CotizacionRepository } from '../repositories/cotizacion.repository';
+import { pool } from '../config/db';
+
+vi.mock('../repositories/producto-sucursal.repository');
+vi.mock('../repositories/cotizacion.repository');
+vi.mock('../config/db', () => ({ pool: { connect: vi.fn() } }));
+
+it('revierte el cambio cuando al borrar el costo propio el costo heredado supera el margen', async () => {
+  const client = { query: vi.fn(), release: vi.fn() };
+  vi.mocked(pool.connect).mockResolvedValue(client as never);
+  vi.mocked(CotizacionRepository.prototype.obtenerPorSucursal).mockResolvedValue({
+    cotizacion_usd_ars: '1200.000000', cotizacion_version: 'pdv', actualizada_at: null,
+  });
+  vi.mocked(ProductoSucursalRepository.prototype.findById)
+    .mockResolvedValueOnce({ sucursal_id: 'sucursal', costo_reposicion_ars_resuelto: '6000.00' })
+    .mockResolvedValueOnce({
+      costo_reposicion_ars_resuelto: '12000.00', costo_efectivo_usd: '10.0000', moneda_costo_efectiva: 'USD',
+      precio_venta_ars_resuelto: '13000.00', precio_efectivo_usd: null, moneda_precio_efectiva: 'ARS',
+      margen_minimo: '10.00',
+    });
+  vi.mocked(ProductoSucursalRepository.prototype.update).mockResolvedValueOnce({ id: 'stock' });
+
+  await expect(new ProductoSucursalService().update('stock', { costo: null }, 'tenant')).rejects.toThrow(BusinessError);
+  expect(ProductoSucursalRepository.prototype.update).toHaveBeenCalledWith('stock', expect.objectContaining({
+    costo_reposicion: null, costo_reposicion_usd: null, moneda_costo_reposicion: 'ARS',
+  }), 'tenant', client, undefined);
+  expect(client.query.mock.calls.map(([sql]) => sql)).toEqual(['BEGIN', 'ROLLBACK']);
+});
 
 describe('validarMargenMinimoConfiguracion', () => {
   it('acepta un precio de venta que alcanza el margen configurado', () => {

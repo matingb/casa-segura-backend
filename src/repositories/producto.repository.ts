@@ -299,7 +299,7 @@ export class ProductoRepository {
     );
   }
 
-  private async validarAccesoSucursales(sucursalIds: string[], tenantId: string, authId: string, client: PoolClient, soloActivas: boolean) {
+  async validarAccesoSucursales(sucursalIds: string[], tenantId: string, authId: string, client: PoolClient, soloActivas: boolean) {
     const { rows } = await client.query(
       `SELECT s.id
        FROM public.sucursal s

@@ -21,8 +21,8 @@ export async function validarRangoCotizacion(
          WHERE p.tenant_id = $1 AND ps.sucursal_id = $3
            AND p.deleted_at IS NULL AND ps.deleted_at IS NULL
          UNION ALL
-         SELECT ps.moneda_costo_reposicion, ps.costo_reposicion, ps.costo_reposicion_usd
-         FROM public.producto_sucursal ps
+         SELECT ps.moneda_costo_efectiva, ps.costo_efectivo_ars, ps.costo_efectivo_usd
+         FROM public.producto_sucursal_catalogo ps
          JOIN public.producto p ON p.id = ps.producto_id
          WHERE p.tenant_id = $1 AND ps.sucursal_id = $3
            AND p.deleted_at IS NULL AND ps.deleted_at IS NULL

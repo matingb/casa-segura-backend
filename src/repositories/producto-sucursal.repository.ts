@@ -388,7 +388,7 @@ export class ProductoSucursalRepository {
        FROM public.producto p
        WHERE ps.id = $${idx++}
          AND ps.producto_id = p.id
-         AND p.tenant_id = $${idx} AND ps.deleted_at IS NULL
+         AND p.tenant_id = $${idx} AND p.deleted_at IS NULL AND ps.deleted_at IS NULL
          AND ($${idx + 1}::uuid[] IS NULL OR ps.sucursal_id = ANY($${idx + 1}::uuid[]))
        RETURNING ps.*`,
       values

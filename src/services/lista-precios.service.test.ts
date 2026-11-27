@@ -14,14 +14,18 @@ describe('ListaPreciosService: cero y margen', () => {
     vi.clearAllMocks();
     db.connect.mockImplementation(async () => ({ query: db.query, release: vi.fn() }));
   });
-  it('conserva el cero y advierte que no cubre un costo con margen configurado', async () => {
+  it('conserva el precio cero y valida el margen con el costo efectivo del producto', async () => {
     vi.mocked(pool.query).mockImplementation((async (sql: string) => {
       if (sql.includes('FROM public.sucursal')) return { rows: [{ id: 'sucursal', nombre: 'Central' }] };
       if (sql.includes('FROM public.cliente WHERE')) return { rows: [{ id: 'cliente', nombre: 'Cliente', descuento_porcentaje: 0 }] };
-      if (sql.includes('FROM public.producto_sucursal')) return { rows: [{ id: 'stock', producto_id: 'producto', nombre: 'Cero explícito', moneda_precio_efectiva: 'USD', precio_efectivo_usd: '0.0000', precio_efectivo_confirmado: true, costo_reposicion: '50000.00', margen_minimo: '10.00' }] };
+      if (sql.includes('FROM public.producto_sucursal')) return { rows: [{
+        id: 'stock', producto_id: 'producto', nombre: 'Cero explícito',
+        moneda_precio_efectiva: 'USD', precio_efectivo_usd: '0.0000', precio_efectivo_confirmado: true,
+        costo_reposicion: null, moneda_costo_efectiva: 'ARS', costo_efectivo_ars: '50000.00', margen_minimo: '10.00',
+      }] };
       return { rows: [] };
     }) as typeof pool.query);
-    const lista = await new ListaPreciosService().obtener('empresa', 'sucursal', 'cliente');
+    const lista = await new ListaPreciosService().obtenerGeneral('empresa', 'sucursal');
     expect(lista.items[0]).toMatchObject({ precioFinalUsd: '0.0000', precioFinalArs: '0.00', noAlcanzaMargen: true, precioMinimo: '55000.01' });
   });
 });

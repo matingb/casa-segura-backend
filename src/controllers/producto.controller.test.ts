@@ -145,6 +145,18 @@ describe('ProductoController', () => {
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith(successResponse(mockProducto));
     });
+
+    it('resuelve el alcance para el alta con configuraciones de stock e imagen', async () => {
+      req.body = { nombre: 'Nuevo Prod', stock_sucursales: [{ sucursal_id: 's1', cantidad_disponible: 12 }] };
+      req.file = { buffer: Buffer.from('imagen'), mimetype: 'image/png' };
+      vi.mocked(ProductoService.prototype.createProducto).mockResolvedValue({ id: 'prod-1' });
+
+      await controller.createProducto(req, res as Response);
+
+      expect(resolverSucursalAlcance).toHaveBeenCalledWith(AUTH_ID);
+      expect(ProductoService.prototype.createProducto).toHaveBeenCalledWith(req.body, TENANT_ID, req.file, alcance);
+      expect(res.status).toHaveBeenCalledWith(201);
+    });
   });
 
   describe('updateProducto', () => {

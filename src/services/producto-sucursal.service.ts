@@ -2,9 +2,8 @@ import { ProductoSucursalRepository, ProductoSucursalData, ProductoSucursalFiltr
 import { BusinessError } from '../utils/errors';
 import { columnasMonto, escribirConMontos, MontosResueltos, validarContratoPrecio } from './precio-catalogo.service';
 import { Dinero } from '../utils/moneda';
-import { CotizacionRepository } from '../repositories/cotizacion.repository';
-import { withTransaction } from '../utils/db-transaction';
 import { exigirSucursal, SucursalAlcance } from './sucursal-alcance.service';
+import type { PoolClient } from 'pg';
 
 const CAMPOS_PRECIO = ['precio_venta_ars', 'precio_venta_usd', 'moneda_precio_venta', 'precio_referencia_confirmada'];
 const CAMPOS_COSTO = ['costo_reposicion_usd', 'moneda_costo_reposicion'];
@@ -103,6 +102,21 @@ function margenEntre(costo: Monto, precio: Monto, margen: unknown) {
   });
 }
 
+function validarMargenEfectivo(stock: {
+  costo_reposicion_ars_resuelto: string | null;
+  costo_efectivo_usd: string | null;
+  moneda_costo_efectiva: string;
+  precio_venta_ars_resuelto: string | null;
+  precio_efectivo_usd: string | null;
+  moneda_precio_efectiva: string;
+  margen_minimo: string | null;
+}) {
+  margenEntre(
+    { ars: stock.costo_reposicion_ars_resuelto, usd: stock.costo_efectivo_usd, moneda: stock.moneda_costo_efectiva },
+    { ars: stock.precio_venta_ars_resuelto, usd: stock.precio_efectivo_usd, moneda: stock.moneda_precio_efectiva },
+    stock.margen_minimo);
+}
+
 /** Columnas de producto_sucursal que surgen del precio y del costo resueltos. */
 function columnasMontos({ precio, costo }: MontosResueltos): Partial<ProductoSucursalData> {
   const p = precio && columnasMonto(precio);
@@ -167,28 +181,36 @@ export class ProductoSucursalService {
   }
 
   async create(tenantId: string, data: ProductoSucursalData, alcance?: SucursalAlcance) {
+    const item = await this.insertar(tenantId, data, alcance);
+    return this.repo.findById(item.id, tenantId, undefined, alcance?.sucursalIds);
+  }
+
+  async insertar(tenantId: string, data: ProductoSucursalData, alcance?: SucursalAlcance, transaccion?: PoolClient) {
     if (alcance) exigirSucursal(alcance, data.sucursal_id, true);
     validarDescuentoProducto(data.descuento);
     validarCantidades(data);
     data = normalizarMontos(data);
-    if (tieneMontos(data)) {
-      const item = await escribirConMontos(tenantId, montosDe(data), async (client, resueltos) => {
-        const preparado = { ...data, ...columnasMontos(resueltos) };
-        margenEntre(
-          { ars: preparado.costo_reposicion, usd: preparado.costo_reposicion_usd, moneda: preparado.moneda_costo_reposicion },
-          { ars: preparado.precio_venta_ars, usd: preparado.precio_venta_usd, moneda: preparado.moneda_precio_venta },
-          preparado.margen_minimo);
-        return this.repo.create(preparado, tenantId, client, alcance?.sucursalesActivasIds);
-      }, data.sucursal_id);
+    const guardar = async (client?: PoolClient, resueltos: MontosResueltos = {}) => {
+      const preparado = { ...data, ...columnasMontos(resueltos) };
+      const costo = { ars: preparado.costo_reposicion, usd: preparado.costo_reposicion_usd, moneda: preparado.moneda_costo_reposicion };
+      margenEntre(costo,
+        { ars: preparado.precio_venta_ars, usd: preparado.precio_venta_usd, moneda: preparado.moneda_precio_venta },
+        preparado.margen_minimo);
+      const item = await this.repo.create(preparado, tenantId, client, alcance?.sucursalesActivasIds);
       if (!item) throw new BusinessError('El producto o la sucursal no pertenecen al tenant actual.');
-      return this.repo.findById(item.id, tenantId, undefined, alcance?.sucursalIds);
+      if (client && preparado.margen_minimo != null &&
+        ((costo.ars == null && costo.usd == null) ||
+          (preparado.precio_venta_ars == null && preparado.precio_venta_usd == null))) {
+        const stock = await this.repo.findById(item.id, tenantId, client, alcance?.sucursalIds);
+        if (stock) validarMargenEfectivo(stock);
+      }
+      return item;
+    };
+    // En presencia de margen, la cotización del PDV se mantiene hasta guardar.
+    if (tieneMontos(data) || data.margen_minimo != null) {
+      return escribirConMontos(tenantId, montosDe(data), guardar, data.sucursal_id, transaccion);
     }
-    validarMargenMinimoConfiguracion(data);
-    const item = await this.repo.create(data, tenantId, undefined, alcance?.sucursalesActivasIds);
-    if (!item) {
-      throw new BusinessError('El producto o la sucursal no pertenecen al tenant actual.');
-    }
-    return this.repo.findById(item.id, tenantId, undefined, alcance?.sucursalIds);
+    return guardar(transaccion);
   }
 
   async update(id: string, data: Partial<ProductoSucursalData>, tenantId: string, alcance?: SucursalAlcance) {
@@ -206,37 +228,14 @@ export class ProductoSucursalService {
     }
     validarCantidades(data);
     data = normalizarMontos(data);
-    if (tieneMontos(data)) {
-      await escribirConMontos(tenantId, montosDe(data), async (client, resueltos) => {
-        const actualTransaccional = await this.repo.findById(id, tenantId, client, alcance?.sucursalIds);
-        if (!actualTransaccional) return null;
-        const costoActual: Monto = { ars: actualTransaccional.costo_reposicion_ars_resuelto ?? actualTransaccional.costo_reposicion, usd: actualTransaccional.costo_reposicion_usd, moneda: actualTransaccional.moneda_costo_reposicion };
-        // Precio efectivo: el propio o, si no tiene, el base del producto.
-        const precioActual: Monto = { ars: actualTransaccional.precio_venta_ars_resuelto, usd: actualTransaccional.precio_efectivo_usd, moneda: actualTransaccional.moneda_precio_efectiva };
-        const costoLegado: Monto | null = 'costo_reposicion' in data ? { ars: data.costo_reposicion, usd: null, moneda: 'ARS' } : null;
-        const margen = 'margen_minimo' in data ? data.margen_minimo : actualTransaccional.margen_minimo;
-        const columnas = columnasMontos(resueltos);
-        margenEntre(
-          resueltos.costo ? { ars: columnas.costo_reposicion, usd: columnas.costo_reposicion_usd, moneda: columnas.moneda_costo_reposicion } : costoLegado ?? costoActual,
-          resueltos.precio ? { ars: columnas.precio_venta_ars, usd: columnas.precio_venta_usd, moneda: columnas.moneda_precio_venta } : precioActual,
-          margen);
-        return this.repo.update(id, { ...data, ...columnas }, tenantId, client, alcance?.sucursalIds);
-      }, actual.sucursal_id);
-      return this.repo.findById(id, tenantId, undefined, alcance?.sucursalIds);
-    }
-    return withTransaction(async (client) => {
-      // La vista resuelve importes con la tasa protegida hasta guardar el cambio.
-      await new CotizacionRepository().obtenerPorSucursal(tenantId, actual.sucursal_id, client);
-      const actualTransaccional = await this.repo.findById(id, tenantId, client, alcance?.sucursalIds);
-      if (!actualTransaccional) return null;
-      const costoActual: Monto = { ars: actualTransaccional.costo_reposicion_ars_resuelto ?? actualTransaccional.costo_reposicion, usd: actualTransaccional.costo_reposicion_usd, moneda: actualTransaccional.moneda_costo_reposicion };
-      const precioActual: Monto = { ars: actualTransaccional.precio_venta_ars_resuelto, usd: actualTransaccional.precio_efectivo_usd, moneda: actualTransaccional.moneda_precio_efectiva };
-      const costoLegado: Monto | null = 'costo_reposicion' in data ? { ars: data.costo_reposicion, usd: null, moneda: 'ARS' } : null;
-      const margen = 'margen_minimo' in data ? data.margen_minimo : actualTransaccional.margen_minimo;
-      margenEntre(costoLegado ?? costoActual, precioActual, margen);
-      const guardado = await this.repo.update(id, data, tenantId, client, alcance?.sucursalIds);
-      return guardado ? this.repo.findById(id, tenantId, client, alcance?.sucursalIds) : null;
-    });
+    validarMargenMinimoConfiguracion(data);
+    return escribirConMontos(tenantId, montosDe(data), async (client, resueltos) => {
+      const guardado = await this.repo.update(id, { ...data, ...columnasMontos(resueltos) }, tenantId, client, alcance?.sucursalIds);
+      if (!guardado) return null;
+      const stock = await this.repo.findById(id, tenantId, client, alcance?.sucursalIds);
+      if (stock) validarMargenEfectivo(stock);
+      return stock;
+    }, actual.sucursal_id);
   }
 
   async eliminar(id: string, tenantId: string, alcance?: SucursalAlcance) {
