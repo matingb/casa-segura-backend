@@ -1,11 +1,11 @@
 import { Response } from 'express';
 import { OperacionService } from '../services/operacion.service';
 import { OperacionFiltros } from '../repositories/operacion.repository';
-import { getTenantIdByAuthId } from '../utils/tenant';
 import { errorResponse, successResponse, paginatedResponse } from '../utils/response';
 import { normalizePaginationLimit } from '../utils/pagination';
 import { BusinessError, ConflictError, CatalogoError } from '../utils/errors';
 import { TypedRequestBody, TypedRequestParams, TypedRequestQuery } from '../types/request.types';
+import { exigirSucursal, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
 
 const service = new OperacionService();
 
@@ -75,11 +75,14 @@ export interface RegistrarImpactoStockBody {
 export class OperacionController {
   getAll = async (req: TypedRequestQuery<OperacionesQuery>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const tenantId = alcance.tenantId;
       const { limit, offset, sucursalId, tipoId, page, sortBy, sortDir, filtro_sucursal, filtro_usuario, filtro_estado } = req.query;
       const estado = filtro_estado === 'activas' || filtro_estado === 'canceladas' || filtro_estado === 'todas'
         ? filtro_estado
         : undefined;
+
+      if (sucursalId) exigirSucursal(alcance, sucursalId);
 
       if (page !== undefined) {
         const normalizedLimit = normalizePaginationLimit(limit);
@@ -90,8 +93,8 @@ export class OperacionController {
           usuario: filtro_usuario,
         };
         const result = estado
-          ? await service.getPaginatedWithTotal(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, filtros, sortBy, sortDir, estado)
-          : await service.getPaginatedWithTotal(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, filtros, sortBy, sortDir);
+          ? await service.getPaginatedWithTotal(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, filtros, sortBy, sortDir, estado, alcance)
+          : await service.getPaginatedWithTotal(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, filtros, sortBy, sortDir, 'activas', alcance);
         res.status(200).json({
           status: 'success',
           data: result.items,
@@ -107,18 +110,22 @@ export class OperacionController {
 
       if (limit === undefined) {
         const data = estado
-          ? await service.getAll(tenantId, sucursalId, tipoId, estado)
-          : await service.getAll(tenantId, sucursalId, tipoId);
+          ? await service.getAll(tenantId, sucursalId, tipoId, estado, alcance)
+          : await service.getAll(tenantId, sucursalId, tipoId, 'activas', alcance);
         res.status(200).json({ status: 'success', data });
         return;
       }
       const normalizedLimit = normalizePaginationLimit(limit);
       const parsedOffset = Math.max(0, Number(offset) || 0);
       const result = estado
-        ? await service.getPaginated(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, estado)
-        : await service.getPaginated(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId);
+        ? await service.getPaginated(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, estado, alcance)
+        : await service.getPaginated(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, 'activas', alcance);
       res.status(200).json(paginatedResponse(result.items, result.hasMore));
     } catch (error: unknown) {
+      if (error instanceof CatalogoError) {
+        res.status(error.status).json({ ...errorResponse(error.message), code: error.code });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Internal server error';
       console.error('Error in OperacionController.getAll:', error);
       res.status(500).json(errorResponse(message));
@@ -128,8 +135,8 @@ export class OperacionController {
   cancelar = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
       const authId = req.user!.id;
-      const tenantId = await getTenantIdByAuthId(authId);
-      const data = await service.cancelar(tenantId, authId, req.params.id);
+      const alcance = await resolverSucursalAlcance(authId);
+      const data = await service.cancelar(alcance.tenantId, authId, req.params.id, alcance);
       if (!data) {
         res.status(404).json(errorResponse('Operación no encontrada'));
         return;
@@ -177,13 +184,13 @@ export class OperacionController {
         }
         ids.add(item.operacion_detalle_id);
       }
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
-      const data = await service.registrarImpactoStock(tenantId, req.params.id, {
+      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const data = await service.registrarImpactoStock(alcance.tenantId, req.params.id, {
         items: items.map((item) => ({
           operacion_detalle_id: item.operacion_detalle_id!,
           cantidad: item.cantidad!,
         })),
-      });
+      }, alcance);
       res.status(200).json(successResponse(data));
     } catch (error: unknown) {
       if (error instanceof ConflictError) {
@@ -229,8 +236,8 @@ export class OperacionController {
           return;
         }
       }
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
-      const data = await service.registrarPago(tenantId, req.params.id, {
+      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const data = await service.registrarPago(alcance.tenantId, req.params.id, {
         fecha_efectiva: body.fecha_efectiva,
         observacion: body.observacion,
         cuentas: body.cuentas.map((cuenta) => ({
@@ -240,7 +247,7 @@ export class OperacionController {
           ...(cuenta.fecha_efectiva ? { fecha_efectiva: cuenta.fecha_efectiva } : {}),
           ...(cuenta.observacion !== undefined ? { observacion: cuenta.observacion } : {}),
         })),
-      });
+      }, alcance);
       if (!data) {
         res.status(404).json(errorResponse('Operación no encontrada'));
         return;
@@ -271,8 +278,8 @@ export class OperacionController {
     res: Response
   ): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
-      const data = await service.eliminarPago(tenantId, req.params.id, req.params.pagoId);
+      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const data = await service.eliminarPago(alcance.tenantId, req.params.id, req.params.pagoId, alcance);
       if (!data) {
         res.status(404).json(errorResponse('Operación no encontrada'));
         return;
@@ -300,15 +307,19 @@ export class OperacionController {
 
   getValoresUnicos = async (req: TypedRequestQuery<ValoresUnicosQuery>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const alcance = await resolverSucursalAlcance(req.user!.id);
       const { campo } = req.query;
       if (!campo) {
         res.status(400).json(errorResponse('El parámetro "campo" es requerido'));
         return;
       }
-      const valores = await service.getValoresUnicos(tenantId, campo);
+      const valores = await service.getValoresUnicos(alcance.tenantId, campo, alcance);
       res.status(200).json(successResponse(valores));
     } catch (error: unknown) {
+      if (error instanceof CatalogoError) {
+        res.status(error.status).json({ ...errorResponse(error.message), code: error.code });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Internal server error';
       console.error('Error in OperacionController.getValoresUnicos:', error);
       res.status(500).json(errorResponse(message));
@@ -317,15 +328,19 @@ export class OperacionController {
 
   getById = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const alcance = await resolverSucursalAlcance(req.user!.id);
       const { id } = req.params;
-      const data = await service.getById(tenantId, id);
+      const data = await service.getById(alcance.tenantId, id, alcance);
       if (!data) {
         res.status(404).json(errorResponse('Operación no encontrada'));
         return;
       }
       res.status(200).json({ status: 'success', data });
     } catch (error: unknown) {
+      if (error instanceof CatalogoError) {
+        res.status(error.status).json({ ...errorResponse(error.message), code: error.code });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Internal server error';
       console.error('Error in OperacionController.getById:', error);
       res.status(500).json(errorResponse(message));
@@ -335,7 +350,8 @@ export class OperacionController {
   create = async (req: TypedRequestBody<OperacionCrearBody>, res: Response): Promise<void> => {
     try {
       const authId = req.user!.id;
-      const tenantId = await getTenantIdByAuthId(authId);
+      const alcance = await resolverSucursalAlcance(authId);
+      const tenantId = alcance.tenantId;
       const body = req.body;
 
       if (!body.tipo || !TIPOS_VALIDOS.includes(body.tipo)) {
@@ -346,6 +362,7 @@ export class OperacionController {
         res.status(400).json(errorResponse('El campo "sucursal_id" es requerido'));
         return;
       }
+      exigirSucursal(alcance, body.sucursal_id, true);
 
       if (body.tipo === 'compra' || body.tipo === 'venta' || body.tipo === 'traslado') {
         if (!body.items || body.items.length === 0) {
@@ -376,6 +393,7 @@ export class OperacionController {
           res.status(400).json(errorResponse('La sucursal destino no puede ser igual a la sucursal de origen'));
           return;
         }
+        exigirSucursal(alcance, body.traslado.sucursal_destino_id, true);
       }
 
       if (body.tipo === 'movimiento') {

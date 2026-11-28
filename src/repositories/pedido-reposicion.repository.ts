@@ -28,12 +28,30 @@ const SORTABLE_COLUMNS: Record<string, string> = {
 };
 
 export class PedidoReposicionRepository {
-  async findAll(tenantId: string, sucursalId?: string) {
+  async findSucursalIdByProductoSucursal(tenantId: string, productoSucursalId: string): Promise<string | null> {
+    const { rows } = await pool.query(
+      `SELECT ps.sucursal_id
+       FROM public.producto_sucursal ps
+       JOIN public.producto p ON p.id = ps.producto_id
+       WHERE p.tenant_id = $1 AND ps.id = $2 AND ps.deleted_at IS NULL AND p.deleted_at IS NULL
+       LIMIT 1`,
+      [tenantId, productoSucursalId]
+    );
+    return (rows[0]?.sucursal_id as string) ?? null;
+  }
+
+  async findAll(tenantId: string, sucursalId?: string, sucursalIds?: string[]) {
+    if (sucursalIds && sucursalIds.length === 0) return [];
     const params: unknown[] = [tenantId];
     let sucursalClause = '';
     if (sucursalId) {
       params.push(sucursalId);
       sucursalClause = `AND ps.sucursal_id = $${params.length}`;
+    }
+    let alcanceClause = '';
+    if (sucursalIds) {
+      params.push(sucursalIds);
+      alcanceClause = `AND ps.sucursal_id = ANY($${params.length}::uuid[])`;
     }
     const query = `
       SELECT pr.*,
@@ -48,20 +66,26 @@ export class PedidoReposicionRepository {
       JOIN public.sucursal           s ON s.id  = ps.sucursal_id
       JOIN public.usuario            u ON u.id  = pr.usuario_id
       JOIN public.proveedor         pv ON pv.id = pr.proveedor_id
-      WHERE pr.tenant_id = $1 ${sucursalClause}
+      WHERE pr.tenant_id = $1 ${sucursalClause} ${alcanceClause}
       ORDER BY pr.fecha DESC
     `;
     const { rows } = await pool.query(query, params);
     return rows;
   }
 
-  async findPaginated(tenantId: string, limit: number, offset: number, sucursalId?: string) {
+  async findPaginated(tenantId: string, limit: number, offset: number, sucursalId?: string, sucursalIds?: string[]) {
+    if (sucursalIds && sucursalIds.length === 0) return { items: [], hasMore: false };
     const sentinel = getLimitSentinel(limit);
     const params: unknown[] = [tenantId, sentinel, offset];
     let sucursalClause = '';
     if (sucursalId) {
       params.push(sucursalId);
       sucursalClause = `AND ps.sucursal_id = $${params.length}`;
+    }
+    let alcanceClause = '';
+    if (sucursalIds) {
+      params.push(sucursalIds);
+      alcanceClause = `AND ps.sucursal_id = ANY($${params.length}::uuid[])`;
     }
     const { rows } = await pool.query(
       `SELECT pr.*,
@@ -76,7 +100,7 @@ export class PedidoReposicionRepository {
        JOIN public.sucursal           s ON s.id  = ps.sucursal_id
        JOIN public.usuario            u ON u.id  = pr.usuario_id
        JOIN public.proveedor         pv ON pv.id = pr.proveedor_id
-       WHERE pr.tenant_id = $1 ${sucursalClause}
+       WHERE pr.tenant_id = $1 ${sucursalClause} ${alcanceClause}
        ORDER BY pr.fecha DESC
        LIMIT $2 OFFSET $3`,
       params
@@ -91,13 +115,20 @@ export class PedidoReposicionRepository {
     sucursalId?: string,
     filtros?: PedidoReposicionFiltros,
     sortBy?: string,
-    sortDir?: string
+    sortDir?: string,
+    sucursalIds?: string[]
   ) {
+    if (sucursalIds && sucursalIds.length === 0) return { items: [], total: 0 };
     const params: unknown[] = [tenantId];
     let sucursalClause = '';
     if (sucursalId) {
       params.push(sucursalId);
       sucursalClause = `AND ps.sucursal_id = $${params.length}`;
+    }
+    let alcanceClause = '';
+    if (sucursalIds) {
+      params.push(sucursalIds);
+      alcanceClause = `AND ps.sucursal_id = ANY($${params.length}::uuid[])`;
     }
 
     const filterClauses: string[] = [];
@@ -132,7 +163,7 @@ export class PedidoReposicionRepository {
       JOIN public.sucursal           s ON s.id  = ps.sucursal_id
       JOIN public.usuario            u ON u.id  = pr.usuario_id
       JOIN public.proveedor         pv ON pv.id = pr.proveedor_id
-      WHERE pr.tenant_id = $1 ${sucursalClause} ${filtersSql}
+      WHERE pr.tenant_id = $1 ${sucursalClause} ${alcanceClause} ${filtersSql}
     `;
     const dataParams = [...params, limit, offset];
     const dataQuery = `
@@ -148,7 +179,7 @@ export class PedidoReposicionRepository {
       JOIN public.sucursal           s ON s.id  = ps.sucursal_id
       JOIN public.usuario            u ON u.id  = pr.usuario_id
       JOIN public.proveedor         pv ON pv.id = pr.proveedor_id
-      WHERE pr.tenant_id = $1 ${sucursalClause} ${filtersSql}
+      WHERE pr.tenant_id = $1 ${sucursalClause} ${alcanceClause} ${filtersSql}
       ORDER BY ${orderBy}
       LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `;
@@ -164,16 +195,24 @@ export class PedidoReposicionRepository {
     };
   }
 
-  async findValoresUnicos(tenantId: string, campo: string): Promise<string[]> {
+  async findValoresUnicos(tenantId: string, campo: string, sucursalIds?: string[]): Promise<string[]> {
+    if (sucursalIds && sucursalIds.length === 0) return [];
+    const params: unknown[] = [tenantId];
+    let alcanceClause = '';
+    if (sucursalIds) {
+      params.push(sucursalIds);
+      alcanceClause = `AND ps.sucursal_id = ANY($${params.length}::uuid[])`;
+    }
+
     if (campo === 'producto') {
       const { rows } = await pool.query(
         `SELECT DISTINCT p.nombre AS valor
          FROM public.pedido_reposicion pr
          JOIN public.producto_sucursal ps ON ps.id = pr.producto_sucursal_id
          JOIN public.producto p ON p.id = ps.producto_id
-         WHERE pr.tenant_id = $1 AND p.nombre IS NOT NULL
+         WHERE pr.tenant_id = $1 ${alcanceClause} AND p.nombre IS NOT NULL
          ORDER BY valor`,
-        [tenantId]
+        params
       );
       return rows.map((r) => r.valor);
     }
@@ -184,9 +223,9 @@ export class PedidoReposicionRepository {
          FROM public.pedido_reposicion pr
          JOIN public.producto_sucursal ps ON ps.id = pr.producto_sucursal_id
          JOIN public.sucursal s ON s.id = ps.sucursal_id
-         WHERE pr.tenant_id = $1 AND s.nombre IS NOT NULL
+         WHERE pr.tenant_id = $1 ${alcanceClause} AND s.nombre IS NOT NULL
          ORDER BY valor`,
-        [tenantId]
+        params
       );
       return rows.map((r) => r.valor);
     }
@@ -195,10 +234,11 @@ export class PedidoReposicionRepository {
       const { rows } = await pool.query(
         `SELECT DISTINCT pv.nombre AS valor
          FROM public.pedido_reposicion pr
+         JOIN public.producto_sucursal ps ON ps.id = pr.producto_sucursal_id
          JOIN public.proveedor pv ON pv.id = pr.proveedor_id
-         WHERE pr.tenant_id = $1 AND pv.nombre IS NOT NULL
+         WHERE pr.tenant_id = $1 ${alcanceClause} AND pv.nombre IS NOT NULL
          ORDER BY valor`,
-        [tenantId]
+        params
       );
       return rows.map((r) => r.valor);
     }
@@ -207,10 +247,11 @@ export class PedidoReposicionRepository {
       const { rows } = await pool.query(
         `SELECT DISTINCT u.nombre AS valor
          FROM public.pedido_reposicion pr
+         JOIN public.producto_sucursal ps ON ps.id = pr.producto_sucursal_id
          JOIN public.usuario u ON u.id = pr.usuario_id
-         WHERE pr.tenant_id = $1 AND u.nombre IS NOT NULL
+         WHERE pr.tenant_id = $1 ${alcanceClause} AND u.nombre IS NOT NULL
          ORDER BY valor`,
-        [tenantId]
+        params
       );
       return rows.map((r) => r.valor);
     }
@@ -219,9 +260,10 @@ export class PedidoReposicionRepository {
       const { rows } = await pool.query(
         `SELECT DISTINCT pr.estado AS valor
          FROM public.pedido_reposicion pr
-         WHERE pr.tenant_id = $1 AND pr.estado IS NOT NULL AND pr.estado <> ''
+         JOIN public.producto_sucursal ps ON ps.id = pr.producto_sucursal_id
+         WHERE pr.tenant_id = $1 ${alcanceClause} AND pr.estado IS NOT NULL AND pr.estado <> ''
          ORDER BY valor`,
-        [tenantId]
+        params
       );
       return rows.map((r) => r.valor);
     }

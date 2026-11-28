@@ -1,12 +1,11 @@
 import { Response } from 'express';
 import { DescuentoEngineService, EvaluarItemInput } from '../services/descuento-engine.service';
-import { getTenantIdByAuthId } from '../utils/tenant';
 import { errorResponse, successResponse } from '../utils/response';
 import { TypedRequestBody } from '../types/request.types';
 import { BusinessError, CatalogoError } from '../utils/errors';
 import { ListaPreciosService } from '../services/lista-precios.service';
 import { Request } from 'express';
-import { resolverSucursalAlcance } from '../services/sucursal-alcance.service';
+import { exigirSucursal, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
 
 const service = new DescuentoEngineService();
 
@@ -53,20 +52,21 @@ export class DescuentoEngineController {
     res: Response
   ): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const alcance = await resolverSucursalAlcance(req.user!.id);
       const { sucursalId, clienteId, items, cotizacionVersion } = req.body;
 
       if (!sucursalId) {
         res.status(400).json(errorResponse('El campo "sucursalId" es obligatorio.'));
         return;
       }
+      exigirSucursal(alcance, sucursalId, true);
       if (!Array.isArray(items)) {
         res.status(400).json(errorResponse('El campo "items" debe ser una lista.'));
         return;
       }
 
       const resultado = await service.evaluarOperacion(
-        tenantId,
+        alcance.tenantId,
         sucursalId,
         clienteId,
         items,

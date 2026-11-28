@@ -2,11 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Request, Response } from 'express';
 import { OperacionController } from './operacion.controller';
 import { OperacionService } from '../services/operacion.service';
-import { getTenantIdByAuthId } from '../utils/tenant';
+import { resolverSucursalAlcance, SucursalAlcance } from '../services/sucursal-alcance.service';
 import { BusinessError } from '../utils/errors';
 
 vi.mock('../services/operacion.service');
-vi.mock('../utils/tenant');
+vi.mock('../services/sucursal-alcance.service', async () => {
+  const actual = await vi.importActual<typeof import('../services/sucursal-alcance.service')>('../services/sucursal-alcance.service');
+  return {
+    ...actual,
+    resolverSucursalAlcance: vi.fn(),
+  };
+});
 
 describe('OperacionController', () => {
   let controller: OperacionController;
@@ -14,6 +20,13 @@ describe('OperacionController', () => {
   let res: Partial<Response>;
   const TENANT_ID = 'tenant-123';
   const AUTH_ID = 'auth-123';
+  const ALCANCE: SucursalAlcance = {
+    authId: AUTH_ID,
+    usuarioId: 'usuario-123',
+    tenantId: TENANT_ID,
+    sucursalIds: ['s-1', 's-2'],
+    sucursalesActivasIds: ['s-1', 's-2'],
+  };
 
   beforeEach(() => {
     controller = new OperacionController();
@@ -25,7 +38,7 @@ describe('OperacionController', () => {
       status: vi.fn().mockReturnThis(),
       json: vi.fn(),
     };
-    vi.mocked(getTenantIdByAuthId).mockResolvedValue(TENANT_ID);
+    vi.mocked(resolverSucursalAlcance).mockResolvedValue(ALCANCE);
   });
 
   it('debería retornar todas las operaciones cuando no se pasa limit', async () => {
@@ -37,8 +50,8 @@ describe('OperacionController', () => {
     req.query = { sucursalId: 's-1' };
     await controller.getAll(req, res as Response);
 
-    expect(getTenantIdByAuthId).toHaveBeenCalledWith(AUTH_ID);
-    expect(OperacionService.prototype.getAll).toHaveBeenCalledWith(TENANT_ID, 's-1', undefined);
+    expect(resolverSucursalAlcance).toHaveBeenCalledWith(AUTH_ID);
+    expect(OperacionService.prototype.getAll).toHaveBeenCalledWith(TENANT_ID, 's-1', undefined, 'activas', ALCANCE);
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockData });
   });
@@ -58,7 +71,9 @@ describe('OperacionController', () => {
       20,
       0,
       's-1',
-      't-1'
+      't-1',
+      'activas',
+      ALCANCE
     );
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({
@@ -82,12 +97,22 @@ describe('OperacionController', () => {
       10,
       0,
       undefined,
-      't-2'
+      't-2',
+      'activas',
+      ALCANCE
     );
   });
 
+  it('debería retornar 403 si consulta una sucursal fuera de su alcance', async () => {
+    req.query = { sucursalId: 's-ajena' };
+    await controller.getAll(req, res as Response);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'SUCURSAL_FUERA_DE_ALCANCE' }));
+  });
+
   it('debería manejar errores y responder con 500', async () => {
-    vi.mocked(getTenantIdByAuthId).mockRejectedValue(new Error('DB failure'));
+    vi.mocked(resolverSucursalAlcance).mockRejectedValue(new Error('DB failure'));
 
     await controller.getAll(req, res as Response);
 
@@ -109,7 +134,7 @@ describe('OperacionController', () => {
 
       await controller.getById(req, res as Response);
 
-      expect(OperacionService.prototype.getById).toHaveBeenCalledWith(TENANT_ID, 'op-1');
+      expect(OperacionService.prototype.getById).toHaveBeenCalledWith(TENANT_ID, 'op-1', ALCANCE);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockOp });
     });
@@ -152,7 +177,7 @@ describe('OperacionController', () => {
         fecha_efectiva: '2026-09-14',
         observacion: 'Primera cuota',
         cuentas: [{ cuenta_financiera_id: 'cf-1', monto_ars: 250, monto_usd: undefined }],
-      });
+      }, ALCANCE);
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
@@ -176,7 +201,7 @@ describe('OperacionController', () => {
           { cuenta_financiera_id: 'cf-1', monto_ars: 200, monto_usd: undefined, fecha_efectiva: '2026-09-14', observacion: 'Efectivo' },
           { cuenta_financiera_id: 'cf-2', monto_ars: 50, monto_usd: undefined, fecha_efectiva: '2026-09-15', observacion: 'Transferencia' },
         ],
-      });
+      }, ALCANCE);
     });
 
     it('rechaza un pago/cobro sin cuenta financiera', async () => {
@@ -210,7 +235,7 @@ describe('OperacionController', () => {
           { operacion_detalle_id: 'detalle-1', cantidad: 2 },
           { operacion_detalle_id: 'detalle-2', cantidad: 1 },
         ],
-      });
+      }, ALCANCE);
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
@@ -239,7 +264,7 @@ describe('OperacionController', () => {
 
       await controller.eliminarPago(req, res as Response);
 
-      expect(OperacionService.prototype.eliminarPago).toHaveBeenCalledWith(TENANT_ID, 'op-1', 'pago-1');
+      expect(OperacionService.prototype.eliminarPago).toHaveBeenCalledWith(TENANT_ID, 'op-1', 'pago-1', ALCANCE);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockOperacion });
     });
