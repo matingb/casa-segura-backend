@@ -15,6 +15,8 @@ export interface OperacionFiltros {
   sucursal?: string;
   usuario?: string;
   estado?: 'activas' | 'canceladas' | 'todas';
+  estadoFinanciero?: EstadoFinanciero;
+  estadoStock?: EstadoStock;
 }
 
 const SORTABLE_COLUMNS: Record<string, string> = {
@@ -133,7 +135,7 @@ export function calcularEstadoStock(
   return 'PARCIAL';
 }
 
-const ESTADO_STOCK_SQL = `
+const ESTADO_STOCK_EXPR = `
   CASE
     WHEN to2.nombre NOT IN ('Compra', 'Venta') THEN NULL
     WHEN NOT EXISTS (
@@ -149,7 +151,9 @@ const ESTADO_STOCK_SQL = `
         AND od_stock.cantidad_impactada_stock < od_stock.cantidad
     ) THEN 'COMPLETO'
     ELSE 'PARCIAL'
-  END AS estado_stock`;
+  END`;
+
+const ESTADO_STOCK_SQL = `${ESTADO_STOCK_EXPR} AS estado_stock`;
 
 export class OperacionRepository {
   async findAll(
@@ -295,6 +299,14 @@ export class OperacionRepository {
     if (filtros?.usuario) {
       params.push(`%${filtros.usuario}%`);
       filterClauses.push(`u.nombre ILIKE $${params.length}`);
+    }
+    if (filtros?.estadoFinanciero) {
+      params.push(filtros.estadoFinanciero);
+      filterClauses.push(`o.estado_financiero = $${params.length}`);
+    }
+    if (filtros?.estadoStock) {
+      params.push(filtros.estadoStock);
+      filterClauses.push(`(${ESTADO_STOCK_EXPR}) = $${params.length}`);
     }
     const filtersSql = filterClauses.length ? `AND ${filterClauses.join(' AND ')}` : '';
 

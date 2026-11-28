@@ -103,6 +103,37 @@ describe('OperacionController', () => {
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'SUCURSAL_FUERA_DE_ALCANCE' }));
   });
 
+  it('debería reenviar los filtros de estado_financiero y estado_stock al consultar paginado', async () => {
+    vi.mocked(OperacionService.prototype.getPaginatedWithTotal).mockResolvedValue({ items: [], total: 0 } as any);
+
+    req.query = {
+      page: '1',
+      limit: '10',
+      filtro_estado_financiero: 'PENDIENTE',
+      filtro_estado_stock: 'PARCIAL',
+    };
+    await controller.getAll(req, res as Response);
+
+    expect(OperacionService.prototype.getPaginatedWithTotal).toHaveBeenCalledWith(
+      TENANT_ID,
+      10,
+      0,
+      undefined,
+      undefined,
+      {
+        sucursal: undefined,
+        usuario: undefined,
+        estadoFinanciero: 'PENDIENTE',
+        estadoStock: 'PARCIAL',
+      },
+      undefined,
+      undefined,
+      'activas',
+      ALCANCE
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
   it('debería manejar errores y responder con 500', async () => {
     vi.mocked(OperacionService.prototype.getAll).mockRejectedValue(new Error('DB failure'));
 

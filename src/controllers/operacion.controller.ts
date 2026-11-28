@@ -20,6 +20,8 @@ export interface OperacionesQuery {
   filtro_sucursal?: string;
   filtro_usuario?: string;
   filtro_estado?: 'activas' | 'canceladas' | 'todas';
+  filtro_estado_financiero?: string;
+  filtro_estado_stock?: string;
 }
 
 export interface ValoresUnicosQuery {
@@ -77,7 +79,10 @@ export class OperacionController {
     try {
       const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
-      const { limit, offset, sucursalId, tipoId, page, sortBy, sortDir, filtro_sucursal, filtro_usuario, filtro_estado } = req.query;
+      const {
+        limit, offset, sucursalId, tipoId, page, sortBy, sortDir,
+        filtro_sucursal, filtro_usuario, filtro_estado, filtro_estado_financiero, filtro_estado_stock,
+      } = req.query;
       const estado = filtro_estado === 'activas' || filtro_estado === 'canceladas' || filtro_estado === 'todas'
         ? filtro_estado
         : undefined;
@@ -91,6 +96,8 @@ export class OperacionController {
         const filtros: OperacionFiltros = {
           sucursal: filtro_sucursal,
           usuario: filtro_usuario,
+          estadoFinanciero: filtro_estado_financiero as OperacionFiltros['estadoFinanciero'],
+          estadoStock: filtro_estado_stock as OperacionFiltros['estadoStock'],
         };
         const result = estado
           ? await service.getPaginatedWithTotal(tenantId, normalizedLimit, parsedOffset, sucursalId, tipoId, filtros, sortBy, sortDir, estado, alcance)
