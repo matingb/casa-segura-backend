@@ -183,9 +183,6 @@ export class OperacionRepository {
              u.nombre       AS usuario_nombre,
              s.nombre       AS sucursal_nombre,
              us.sucursal_id AS sucursal_id,
-             v.cliente_id   AS cliente_id,
-             cl.nombre      AS cliente_nombre,
-             cl.razon_social AS cliente_razon_social,
              COALESCE(v.total_ars, c.total_ars, m.monto_ars, 0) AS monto,
              ${ESTADO_STOCK_SQL}
       FROM public.operacion o
@@ -194,7 +191,6 @@ export class OperacionRepository {
       JOIN public.usuario           u  ON u.id   = us.usuario_id
       JOIN public.sucursal          s  ON s.id   = us.sucursal_id
       LEFT JOIN public.venta      v ON v.operacion_id = o.id
-      LEFT JOIN public.cliente   cl ON cl.id = v.cliente_id
       LEFT JOIN public.compra     c ON c.operacion_id = o.id
       LEFT JOIN public.movimiento m ON m.operacion_id = o.id
       WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause}
@@ -238,9 +234,6 @@ export class OperacionRepository {
               u.nombre       AS usuario_nombre,
               s.nombre       AS sucursal_nombre,
               us.sucursal_id AS sucursal_id,
-              v.cliente_id   AS cliente_id,
-              cl.nombre      AS cliente_nombre,
-              cl.razon_social AS cliente_razon_social,
               COALESCE(v.total_ars, c.total_ars, m.monto_ars, 0) AS monto,
               ${ESTADO_STOCK_SQL}
        FROM public.operacion o
@@ -249,7 +242,6 @@ export class OperacionRepository {
        JOIN public.usuario           u  ON u.id   = us.usuario_id
        JOIN public.sucursal          s  ON s.id   = us.sucursal_id
        LEFT JOIN public.venta      v ON v.operacion_id = o.id
-       LEFT JOIN public.cliente   cl ON cl.id = v.cliente_id
        LEFT JOIN public.compra     c ON c.operacion_id = o.id
        LEFT JOIN public.movimiento m ON m.operacion_id = o.id
        WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause}
@@ -326,9 +318,6 @@ export class OperacionRepository {
              u.nombre       AS usuario_nombre,
              s.nombre       AS sucursal_nombre,
              us.sucursal_id AS sucursal_id,
-             v.cliente_id   AS cliente_id,
-             cl.nombre      AS cliente_nombre,
-             cl.razon_social AS cliente_razon_social,
              COALESCE(v.total_ars, c.total_ars, m.monto_ars, 0) AS monto,
              ${ESTADO_STOCK_SQL}
       FROM public.operacion o
@@ -337,7 +326,6 @@ export class OperacionRepository {
       JOIN public.usuario           u  ON u.id   = us.usuario_id
       JOIN public.sucursal          s  ON s.id   = us.sucursal_id
       LEFT JOIN public.venta      v ON v.operacion_id = o.id
-      LEFT JOIN public.cliente   cl ON cl.id = v.cliente_id
       LEFT JOIN public.compra     c ON c.operacion_id = o.id
       LEFT JOIN public.movimiento m ON m.operacion_id = o.id
       WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause} ${filtersSql}

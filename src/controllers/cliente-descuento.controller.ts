@@ -3,7 +3,6 @@ import { ClienteDescuentoService } from '../services/cliente-descuento.service';
 import { errorResponse, successResponse } from '../utils/response';
 import { TypedRequest, TypedRequestBody, TypedRequestParams } from '../types/request.types';
 import { BusinessError, CatalogoError } from '../utils/errors';
-import { resolverSucursalAlcance } from '../services/sucursal-alcance.service';
 
 const service = new ClienteDescuentoService();
 
@@ -27,7 +26,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const resultado = await service.getDescuentosCliente(req.params.id, alcance.tenantId, alcance);
       res.status(200).json(successResponse(resultado));
     } catch (error: unknown) {
@@ -44,7 +43,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { tipo_id, subtipo_id, porcentaje, nota } = req.body;
 
       if (!tipo_id && !subtipo_id) {
@@ -76,7 +75,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const resultado = await service.quitarDescuentoCategoria(
         req.params.id,
         req.params.descuentoId,
@@ -98,7 +97,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { producto_id, porcentaje, nota } = req.body;
 
       if (!producto_id) {
@@ -125,7 +124,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const resultado = await service.quitarDescuentoProducto(
         req.params.id,
         req.params.descuentoId,
@@ -147,7 +146,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { sucursal_id, region_id } = req.body;
 
       if (!sucursal_id || !region_id) {
@@ -173,7 +172,7 @@ export class ClienteDescuentoController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const resultado = await service.quitarRegion(
         req.params.id,
         alcance.tenantId,

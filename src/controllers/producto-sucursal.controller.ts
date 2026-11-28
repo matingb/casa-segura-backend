@@ -5,7 +5,7 @@ import { errorResponse, successResponse, paginatedResponse } from '../utils/resp
 import { normalizePaginationLimit } from '../utils/pagination';
 import { BusinessError, CatalogoError } from '../utils/errors';
 import { TypedRequest, TypedRequestBody, TypedRequestParams, TypedRequestQuery } from '../types/request.types';
-import { exigirSucursal, recursoNoDisponible, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
+import { exigirSucursal, recursoNoDisponible } from '../services/sucursal-alcance.service';
 
 const service = new ProductoSucursalService();
 
@@ -34,7 +34,7 @@ export interface ValoresUnicosQuery {
 export class ProductoSucursalController {
   getAll = async (req: TypedRequestQuery<ProductoSucursalQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
       const {
         limit, offset, sucursalId, search, page, sortBy, sortDir,
@@ -94,7 +94,7 @@ export class ProductoSucursalController {
 
   delete = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const item = await service.eliminar(req.params.id, alcance.tenantId, alcance);
       if (!item) {
         res.status(404).json({ ...errorResponse('El recurso no está disponible.'), code: 'RECURSO_NO_DISPONIBLE' });
@@ -118,7 +118,7 @@ export class ProductoSucursalController {
 
   getValoresUnicos = async (req: TypedRequestQuery<ValoresUnicosQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { campo } = req.query;
       if (!campo) {
         res.status(400).json(errorResponse('El parámetro "campo" es requerido'));
@@ -139,7 +139,7 @@ export class ProductoSucursalController {
 
   getById = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const item = await service.getById(req.params.id, alcance.tenantId, alcance);
       if (!item) {
         throw recursoNoDisponible();
@@ -158,7 +158,7 @@ export class ProductoSucursalController {
 
   create = async (req: TypedRequestBody<ProductoSucursalData>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const item = await service.create(alcance.tenantId, req.body, alcance);
       res.status(201).json(successResponse(item));
     } catch (error: unknown) {
@@ -181,7 +181,7 @@ export class ProductoSucursalController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const item = await service.update(req.params.id, req.body, alcance.tenantId, alcance);
       if (!item) {
         throw recursoNoDisponible();

@@ -1,8 +1,6 @@
 import { Response } from 'express';
 import { CrearProductoData, EditarProductoData, ProductoService } from '../services/producto.service';
-import { resolverSucursalAlcance } from '../services/sucursal-alcance.service';
 import { ProductoFiltros } from '../repositories/producto.repository';
-import { getTenantIdByAuthId } from '../utils/tenant';
 import { errorResponse, successResponse, paginatedResponse } from '../utils/response';
 import { normalizePaginationLimit } from '../utils/pagination';
 import { TypedRequest, TypedRequestBody, TypedRequestParams, TypedRequestQuery } from '../types/request.types';
@@ -38,7 +36,7 @@ export class ProductoController {
 
   getAllProductos = async (req: TypedRequestQuery<ProductoQuery>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const tenantId = req.alcance!.tenantId;
       const {
         limit, offset, search, page, sortBy, sortDir,
         filtro_codigo, filtro_nombre, filtro_marca, filtro_modelo, filtro_tipo, filtro_subtipo, filtro_estado, operativo,
@@ -93,7 +91,7 @@ export class ProductoController {
 
   deleteProducto = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const tenantId = req.alcance!.tenantId;
       const producto = await this.productoService.eliminarProducto(req.params.id, tenantId);
       if (!producto) {
         res.status(404).json(errorResponse('Producto no encontrado'));
@@ -117,7 +115,7 @@ export class ProductoController {
 
   getValoresUnicos = async (req: TypedRequestQuery<ValoresUnicosQuery>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const tenantId = req.alcance!.tenantId;
       const { campo } = req.query;
       if (!campo) {
         res.status(400).json(errorResponse('El parámetro "campo" es requerido'));
@@ -134,7 +132,7 @@ export class ProductoController {
 
   getProducto = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const producto = await this.productoService.getProducto(req.params.id, alcance.tenantId, alcance);
       if (!producto) {
         res.status(404).json(errorResponse('Producto no encontrado'));
@@ -157,9 +155,9 @@ export class ProductoController {
     res: Response
   ): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const tenantId = req.alcance!.tenantId;
       const alcance = req.body.sucursal_ids !== undefined || req.body.stock_sucursales !== undefined
-        ? await resolverSucursalAlcance(req.user!.id) : undefined;
+        ? req.alcance! : undefined;
       const producto = await this.productoService.createProducto(req.body, tenantId, req.file, alcance);
       res.status(201).json(successResponse(producto));
     } catch (error: unknown) {
@@ -182,13 +180,13 @@ export class ProductoController {
     res: Response
   ): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const tenantId = req.alcance!.tenantId;
       const producto = await this.productoService.updateProducto(
         req.params.id,
         req.body,
         tenantId,
         req.file,
-        req.body.sucursal_ids === undefined ? undefined : await resolverSucursalAlcance(req.user!.id),
+        req.body.sucursal_ids === undefined ? undefined : req.alcance!,
       );
       if (!producto) {
         res.status(404).json(errorResponse('Producto no encontrado'));
@@ -212,7 +210,7 @@ export class ProductoController {
 
   uploadImage = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const tenantId = await getTenantIdByAuthId(req.user!.id);
+      const tenantId = req.alcance!.tenantId;
       const id = req.params.id;
 
       if (!req.file) {

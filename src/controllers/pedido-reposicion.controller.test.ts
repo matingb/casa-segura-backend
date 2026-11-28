@@ -2,16 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Request, Response } from 'express';
 import { PedidoReposicionController } from './pedido-reposicion.controller';
 import { PedidoReposicionService } from '../services/pedido-reposicion.service';
-import { resolverSucursalAlcance, SucursalAlcance } from '../services/sucursal-alcance.service';
+import { SucursalAlcance } from '../services/sucursal-alcance.service';
 
 vi.mock('../services/pedido-reposicion.service');
-vi.mock('../services/sucursal-alcance.service', async () => {
-  const actual = await vi.importActual<typeof import('../services/sucursal-alcance.service')>('../services/sucursal-alcance.service');
-  return {
-    ...actual,
-    resolverSucursalAlcance: vi.fn(),
-  };
-});
 
 describe('PedidoReposicionController', () => {
   let controller: PedidoReposicionController;
@@ -32,6 +25,7 @@ describe('PedidoReposicionController', () => {
     controller = new PedidoReposicionController();
     req = {
       user: { id: AUTH_ID } as any,
+      alcance: ALCANCE,
       query: {},
       body: {},
     };
@@ -39,7 +33,6 @@ describe('PedidoReposicionController', () => {
       status: vi.fn().mockReturnThis(),
       json: vi.fn(),
     };
-    vi.mocked(resolverSucursalAlcance).mockResolvedValue(ALCANCE);
   });
 
   describe('getAll', () => {
@@ -72,7 +65,7 @@ describe('PedidoReposicionController', () => {
     });
 
     it('debería retornar 500 ante un error', async () => {
-      vi.mocked(resolverSucursalAlcance).mockRejectedValue(new Error('DB Error'));
+      vi.mocked(PedidoReposicionService.prototype.getAll).mockRejectedValue(new Error('DB Error'));
 
       await controller.getAll(req, res as Response);
 

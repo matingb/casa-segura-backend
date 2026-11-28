@@ -5,7 +5,7 @@ import { errorResponse, successResponse, paginatedResponse } from '../utils/resp
 import { normalizePaginationLimit } from '../utils/pagination';
 import { BusinessError, ConflictError, CatalogoError } from '../utils/errors';
 import { TypedRequestBody, TypedRequestParams, TypedRequestQuery } from '../types/request.types';
-import { exigirSucursal, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
+import { exigirSucursal } from '../services/sucursal-alcance.service';
 
 const service = new OperacionService();
 
@@ -75,7 +75,7 @@ export interface RegistrarImpactoStockBody {
 export class OperacionController {
   getAll = async (req: TypedRequestQuery<OperacionesQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
       const { limit, offset, sucursalId, tipoId, page, sortBy, sortDir, filtro_sucursal, filtro_usuario, filtro_estado } = req.query;
       const estado = filtro_estado === 'activas' || filtro_estado === 'canceladas' || filtro_estado === 'todas'
@@ -135,7 +135,7 @@ export class OperacionController {
   cancelar = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
       const authId = req.user!.id;
-      const alcance = await resolverSucursalAlcance(authId);
+      const alcance = req.alcance!;
       const data = await service.cancelar(alcance.tenantId, authId, req.params.id, alcance);
       if (!data) {
         res.status(404).json(errorResponse('Operación no encontrada'));
@@ -184,7 +184,7 @@ export class OperacionController {
         }
         ids.add(item.operacion_detalle_id);
       }
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const data = await service.registrarImpactoStock(alcance.tenantId, req.params.id, {
         items: items.map((item) => ({
           operacion_detalle_id: item.operacion_detalle_id!,
@@ -236,7 +236,7 @@ export class OperacionController {
           return;
         }
       }
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const data = await service.registrarPago(alcance.tenantId, req.params.id, {
         fecha_efectiva: body.fecha_efectiva,
         observacion: body.observacion,
@@ -278,7 +278,7 @@ export class OperacionController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const data = await service.eliminarPago(alcance.tenantId, req.params.id, req.params.pagoId, alcance);
       if (!data) {
         res.status(404).json(errorResponse('Operación no encontrada'));
@@ -307,7 +307,7 @@ export class OperacionController {
 
   getValoresUnicos = async (req: TypedRequestQuery<ValoresUnicosQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { campo } = req.query;
       if (!campo) {
         res.status(400).json(errorResponse('El parámetro "campo" es requerido'));
@@ -328,7 +328,7 @@ export class OperacionController {
 
   getById = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { id } = req.params;
       const data = await service.getById(alcance.tenantId, id, alcance);
       if (!data) {
@@ -350,7 +350,7 @@ export class OperacionController {
   create = async (req: TypedRequestBody<OperacionCrearBody>, res: Response): Promise<void> => {
     try {
       const authId = req.user!.id;
-      const alcance = await resolverSucursalAlcance(authId);
+      const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
       const body = req.body;
 

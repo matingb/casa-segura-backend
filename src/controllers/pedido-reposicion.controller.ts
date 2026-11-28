@@ -5,7 +5,7 @@ import { errorResponse, successResponse, paginatedResponse } from '../utils/resp
 import { normalizePaginationLimit } from '../utils/pagination';
 import { TypedRequestBody, TypedRequestQuery } from '../types/request.types';
 import { CatalogoError } from '../utils/errors';
-import { exigirSucursal, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
+import { exigirSucursal } from '../services/sucursal-alcance.service';
 
 const service = new PedidoReposicionService();
 
@@ -36,7 +36,7 @@ export interface PedidoReposicionCrearBody {
 export class PedidoReposicionController {
   getAll = async (req: TypedRequestQuery<PedidoReposicionQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
       const {
         limit, offset, sucursalId, page, sortBy, sortDir,
@@ -94,7 +94,7 @@ export class PedidoReposicionController {
 
   getValoresUnicos = async (req: TypedRequestQuery<ValoresUnicosQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { campo } = req.query;
       if (!campo) {
         res.status(400).json(errorResponse('El parámetro "campo" es requerido'));
@@ -115,7 +115,7 @@ export class PedidoReposicionController {
 
   create = async (req: TypedRequestBody<PedidoReposicionCrearBody>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { producto_sucursal_id, proveedor_id, cantidad } = req.body;
 
       if (!producto_sucursal_id) {

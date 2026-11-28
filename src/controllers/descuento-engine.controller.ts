@@ -5,7 +5,7 @@ import { TypedRequestBody } from '../types/request.types';
 import { BusinessError, CatalogoError } from '../utils/errors';
 import { ListaPreciosService } from '../services/lista-precios.service';
 import { Request } from 'express';
-import { exigirSucursal, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
+import { exigirSucursal } from '../services/sucursal-alcance.service';
 
 const service = new DescuentoEngineService();
 
@@ -22,7 +22,7 @@ export class DescuentoEngineController {
       if (typeof req.query.sucursalId !== 'string' || typeof req.query.clienteId !== 'string') {
         throw new CatalogoError('Elegí un cliente y una sucursal.', 'CONTEXTO_INVALIDO');
       }
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       res.json(successResponse(await new ListaPreciosService().obtener(
         alcance.tenantId, req.query.sucursalId, req.query.clienteId, alcance)));
     } catch (error) {
@@ -39,7 +39,7 @@ export class DescuentoEngineController {
       if (regionId !== undefined && typeof regionId !== 'string') {
         throw new CatalogoError('La región indicada no es válida.', 'CONTEXTO_INVALIDO');
       }
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       res.json(successResponse(await new ListaPreciosService().obtenerGeneral(
         alcance.tenantId, req.query.sucursalId, alcance, regionId || undefined)));
     } catch (error) {
@@ -52,7 +52,7 @@ export class DescuentoEngineController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { sucursalId, clienteId, items, cotizacionVersion } = req.body;
 
       if (!sucursalId) {

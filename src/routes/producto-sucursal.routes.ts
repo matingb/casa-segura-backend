@@ -1,15 +1,18 @@
 import { Router } from 'express';
 import { ProductoSucursalController } from '../controllers/producto-sucursal.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
+import { alcanceMiddleware } from '../middlewares/alcance.middleware';
 
 const router = Router();
 const controller = new ProductoSucursalController();
 
-router.get('/',                authMiddleware, controller.getAll);
-router.get('/valores-unicos',  authMiddleware, controller.getValoresUnicos);
-router.get('/:id',             authMiddleware, controller.getById);
-router.post('/',     authMiddleware, controller.create);
-router.patch('/:id', authMiddleware, controller.update);
-router.delete('/:id', authMiddleware, controller.delete);
+router.use(authMiddleware, alcanceMiddleware);
+
+router.get('/',               controller.getAll);
+router.get('/valores-unicos', controller.getValoresUnicos);
+router.get('/:id',            controller.getById);
+router.post('/',              controller.create);
+router.patch('/:id',          controller.update);
+router.delete('/:id',         controller.delete);
 
 export default router;

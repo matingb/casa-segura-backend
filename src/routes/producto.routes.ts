@@ -2,6 +2,7 @@ import { Router, type RequestHandler } from 'express';
 import multer from 'multer';
 import { ProductoController } from '../controllers/producto.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
+import { alcanceMiddleware } from '../middlewares/alcance.middleware';
 import { errorResponse } from '../utils/response';
 
 const router = Router();
@@ -55,12 +56,14 @@ const recibirProducto: RequestHandler = (req, res, next) => {
   });
 };
 
-router.get('/',                 authMiddleware, productoController.getAllProductos);
-router.get('/valores-unicos',   authMiddleware, productoController.getValoresUnicos);
-router.get('/:id',              authMiddleware, productoController.getProducto);
-router.post('/',    authMiddleware, recibirProducto, productoController.createProducto);
-router.patch('/:id', authMiddleware, recibirProducto, productoController.updateProducto);
-router.patch('/:id/imagen', authMiddleware, recibirImagen, productoController.uploadImage);
-router.delete('/:id', authMiddleware, productoController.deleteProducto);
+router.use(authMiddleware, alcanceMiddleware);
+
+router.get('/',               productoController.getAllProductos);
+router.get('/valores-unicos', productoController.getValoresUnicos);
+router.get('/:id',            productoController.getProducto);
+router.post('/',              recibirProducto, productoController.createProducto);
+router.patch('/:id',          recibirProducto, productoController.updateProducto);
+router.patch('/:id/imagen',   recibirImagen, productoController.uploadImage);
+router.delete('/:id',         productoController.deleteProducto);
 
 export default router;

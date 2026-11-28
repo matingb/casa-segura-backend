@@ -5,7 +5,7 @@ import { errorResponse, successResponse, paginatedResponse } from '../utils/resp
 import { normalizePaginationLimit } from '../utils/pagination';
 import { TypedRequest, TypedRequestBody, TypedRequestParams, TypedRequestQuery } from '../types/request.types';
 import { BusinessError, CatalogoError } from '../utils/errors';
-import { recursoNoDisponible, resolverSucursalAlcance } from '../services/sucursal-alcance.service';
+import { recursoNoDisponible } from '../services/sucursal-alcance.service';
 
 export interface ClienteQuery {
   limit?: string;
@@ -37,7 +37,7 @@ export class ClienteController {
 
   getAllClientes = async (req: TypedRequestQuery<ClienteQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
       const {
         limit, offset, search, page, sortBy, sortDir,
@@ -96,7 +96,7 @@ export class ClienteController {
 
   getValoresUnicos = async (req: TypedRequestQuery<ValoresUnicosQuery>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { campo } = req.query;
       if (!campo) {
         res.status(400).json(errorResponse('El parámetro "campo" es requerido'));
@@ -117,7 +117,7 @@ export class ClienteController {
 
   getCliente = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const cliente = await this.clienteService.getCliente(req.params.id, alcance.tenantId, alcance);
       if (!cliente) {
         throw recursoNoDisponible();
@@ -139,7 +139,7 @@ export class ClienteController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const cliente = await this.clienteService.createCliente(req.body, alcance.tenantId, alcance);
       res.status(201).json(successResponse(cliente));
     } catch (error: unknown) {
@@ -162,7 +162,7 @@ export class ClienteController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const resultado = await this.clienteService.updateCliente(req.params.id, req.body, alcance.tenantId, alcance);
       if (!resultado) {
         throw recursoNoDisponible();
@@ -191,7 +191,7 @@ export class ClienteController {
 
   deleteCliente = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const cliente = await this.clienteService.desactivarCliente(req.params.id, alcance.tenantId, alcance);
       if (!cliente) {
         throw recursoNoDisponible();

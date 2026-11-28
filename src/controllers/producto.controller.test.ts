@@ -2,13 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Request, Response } from 'express';
 import { ProductoController } from './producto.controller';
 import { ProductoService } from '../services/producto.service';
-import { getTenantIdByAuthId } from '../utils/tenant';
-import { resolverSucursalAlcance } from '../services/sucursal-alcance.service';
 import { errorResponse, successResponse } from '../utils/response';
 
 vi.mock('../services/producto.service');
-vi.mock('../utils/tenant');
-vi.mock('../services/sucursal-alcance.service');
 vi.mock('../utils/response', () => ({
   errorResponse: vi.fn((msg) => ({ error: msg })),
   successResponse: vi.fn((data) => ({ data })),
@@ -27,6 +23,7 @@ describe('ProductoController', () => {
     controller = new ProductoController();
     req = {
       user: { id: AUTH_ID } as any,
+      alcance,
       params: {},
       body: {},
       query: {},
@@ -35,8 +32,6 @@ describe('ProductoController', () => {
       status: vi.fn().mockReturnThis(),
       json: vi.fn(),
     };
-    vi.mocked(getTenantIdByAuthId).mockResolvedValue(TENANT_ID);
-    vi.mocked(resolverSucursalAlcance).mockResolvedValue(alcance);
   });
 
   describe('getAllProductos', () => {
@@ -46,7 +41,6 @@ describe('ProductoController', () => {
 
       await controller.getAllProductos(req, res as Response);
 
-      expect(getTenantIdByAuthId).toHaveBeenCalledWith(AUTH_ID);
       expect(ProductoService.prototype.getAllProductos).toHaveBeenCalledWith(TENANT_ID);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith(successResponse(mockProductos));
@@ -153,7 +147,6 @@ describe('ProductoController', () => {
 
       await controller.createProducto(req, res as Response);
 
-      expect(resolverSucursalAlcance).toHaveBeenCalledWith(AUTH_ID);
       expect(ProductoService.prototype.createProducto).toHaveBeenCalledWith(req.body, TENANT_ID, req.file, alcance);
       expect(res.status).toHaveBeenCalledWith(201);
     });

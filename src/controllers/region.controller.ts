@@ -3,7 +3,6 @@ import { RegionService } from '../services/region.service';
 import { errorResponse, successResponse } from '../utils/response';
 import { TypedRequest, TypedRequestBody, TypedRequestParams } from '../types/request.types';
 import { BusinessError, CatalogoError } from '../utils/errors';
-import { resolverSucursalAlcance } from '../services/sucursal-alcance.service';
 
 const service = new RegionService();
 
@@ -26,7 +25,7 @@ type RegionBody = { nombre?: string; descuento?: number; activo?: boolean; sucur
 export class RegionController {
   getRegiones = async (req: TypedRequest<{ solo_activas?: string }, unknown, unknown>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const regiones = await service.getRegiones(alcance.tenantId, req.query.solo_activas === 'true', alcance);
       res.status(200).json(successResponse(regiones));
     } catch (error: unknown) {
@@ -39,7 +38,7 @@ export class RegionController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const { sucursalId } = req.params;
       const soloActivas = req.query.solo_activas === 'true';
 
@@ -52,7 +51,7 @@ export class RegionController {
 
   getRegion = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const region = await service.getRegion(req.params.id, alcance.tenantId, alcance);
       res.status(200).json(successResponse(region));
     } catch (error: unknown) {
@@ -65,7 +64,7 @@ export class RegionController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const nueva = await service.crearRegion(alcance.tenantId, req.body, alcance);
       res.status(201).json(successResponse(nueva));
     } catch (error: unknown) {
@@ -78,7 +77,7 @@ export class RegionController {
     res: Response
   ): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const actualizada = await service.actualizarRegion(req.params.id, alcance.tenantId, req.body, alcance);
       if (!actualizada) {
         throw new CatalogoError('El recurso no está disponible.', 'RECURSO_NO_DISPONIBLE', 404);
@@ -91,7 +90,7 @@ export class RegionController {
 
   deleteRegion = async (req: TypedRequestParams<{ id: string }>, res: Response): Promise<void> => {
     try {
-      const alcance = await resolverSucursalAlcance(req.user!.id);
+      const alcance = req.alcance!;
       const eliminada = await service.eliminarRegion(req.params.id, alcance.tenantId, alcance);
       if (!eliminada) {
         throw new CatalogoError('El recurso no está disponible.', 'RECURSO_NO_DISPONIBLE', 404);

@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middlewares/auth.middleware';
+import { alcanceMiddleware } from '../middlewares/alcance.middleware';
 import { CotizacionController } from '../controllers/cotizacion.controller';
 const router = Router();
 const controller = new CotizacionController();
-router.get('/cotizacion', authMiddleware, controller.obtener);
-router.patch('/cotizacion', authMiddleware, controller.actualizar);
+router.use(authMiddleware, alcanceMiddleware);
+router.get('/cotizacion', controller.obtener);
+router.patch('/cotizacion', controller.actualizar);
 export default router;

@@ -2,17 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Request, Response } from 'express';
 import { OperacionController } from './operacion.controller';
 import { OperacionService } from '../services/operacion.service';
-import { resolverSucursalAlcance, SucursalAlcance } from '../services/sucursal-alcance.service';
+import { SucursalAlcance } from '../services/sucursal-alcance.service';
 import { BusinessError } from '../utils/errors';
 
 vi.mock('../services/operacion.service');
-vi.mock('../services/sucursal-alcance.service', async () => {
-  const actual = await vi.importActual<typeof import('../services/sucursal-alcance.service')>('../services/sucursal-alcance.service');
-  return {
-    ...actual,
-    resolverSucursalAlcance: vi.fn(),
-  };
-});
 
 describe('OperacionController', () => {
   let controller: OperacionController;
@@ -32,13 +25,13 @@ describe('OperacionController', () => {
     controller = new OperacionController();
     req = {
       user: { id: AUTH_ID } as any,
+      alcance: ALCANCE,
       query: {},
     };
     res = {
       status: vi.fn().mockReturnThis(),
       json: vi.fn(),
     };
-    vi.mocked(resolverSucursalAlcance).mockResolvedValue(ALCANCE);
   });
 
   it('debería retornar todas las operaciones cuando no se pasa limit', async () => {
@@ -50,7 +43,6 @@ describe('OperacionController', () => {
     req.query = { sucursalId: 's-1' };
     await controller.getAll(req, res as Response);
 
-    expect(resolverSucursalAlcance).toHaveBeenCalledWith(AUTH_ID);
     expect(OperacionService.prototype.getAll).toHaveBeenCalledWith(TENANT_ID, 's-1', undefined, 'activas', ALCANCE);
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockData });
@@ -112,7 +104,7 @@ describe('OperacionController', () => {
   });
 
   it('debería manejar errores y responder con 500', async () => {
-    vi.mocked(resolverSucursalAlcance).mockRejectedValue(new Error('DB failure'));
+    vi.mocked(OperacionService.prototype.getAll).mockRejectedValue(new Error('DB failure'));
 
     await controller.getAll(req, res as Response);
 
