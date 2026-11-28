@@ -27,16 +27,20 @@ export class PedidoReposicionService {
     );
   }
 
+  async getById(tenantId: string, id: string, alcance?: SucursalAlcance) {
+    return this.repo.findById(tenantId, id, alcance);
+  }
+
   async getValoresUnicos(tenantId: string, campo: string, alcance?: SucursalAlcance) {
     return this.repo.findValoresUnicos(tenantId, campo, alcance?.sucursalIds);
   }
 
   async crear(tenantId: string, usuarioId: string, data: PedidoReposicionCrearData, alcance?: SucursalAlcance) {
+    const sucursalId = await this.repo.resolverSucursalDeItems(tenantId, data.items, data.sucursal_id);
+    if (!sucursalId) throw recursoNoDisponible();
     if (alcance) {
-      const sucursalId = await this.repo.findSucursalIdByProductoSucursal(tenantId, data.producto_sucursal_id);
-      if (!sucursalId) throw recursoNoDisponible();
       exigirSucursal(alcance, sucursalId, true);
     }
-    return this.repo.insert(tenantId, usuarioId, data);
+    return this.repo.insert(tenantId, usuarioId, sucursalId, data);
   }
 }

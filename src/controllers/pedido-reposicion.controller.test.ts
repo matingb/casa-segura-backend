@@ -74,39 +74,83 @@ describe('PedidoReposicionController', () => {
     });
   });
 
+  describe('getById', () => {
+    it('debería retornar 200 con el detalle del pedido', async () => {
+      const mockPedido = { id: 'pr-1', estado: 'pendiente', items: [], compras: [] };
+      vi.mocked(PedidoReposicionService.prototype.getById).mockResolvedValue(mockPedido as any);
+      req.params = { id: 'pr-1' };
+
+      await controller.getById(req, res as Response);
+
+      expect(PedidoReposicionService.prototype.getById).toHaveBeenCalledWith(TENANT_ID, 'pr-1', ALCANCE);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockPedido });
+    });
+
+    it('debería retornar 404 si el pedido no existe', async () => {
+      vi.mocked(PedidoReposicionService.prototype.getById).mockResolvedValue(null as any);
+      req.params = { id: 'pr-404' };
+
+      await controller.getById(req, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+    });
+  });
+
   describe('create', () => {
-    it('debería crear un pedido y retornar 201', async () => {
-      const mockCreado = { id: 'pr-1', estado: 'pendiente' };
+    it('debería crear un pedido multi-ítem sin proveedor y retornar 201', async () => {
+      const mockCreado = { id: 'pr-1', estado: 'pendiente', items: [{ producto_sucursal_id: 'ps-1', cantidad: 10 }] };
       vi.mocked(PedidoReposicionService.prototype.crear).mockResolvedValue(mockCreado as any);
 
-      req.body = { producto_sucursal_id: 'ps-1', proveedor_id: 'prov-1', cantidad: 10 };
+      req.body = {
+        sucursal_id: 's-1',
+        items: [
+          { producto_sucursal_id: 'ps-1', cantidad: 10 },
+          { producto_sucursal_id: 'ps-2', cantidad: 5 },
+        ],
+      };
       await controller.create(req, res as Response);
 
       expect(PedidoReposicionService.prototype.crear).toHaveBeenCalledWith(TENANT_ID, USUARIO_ID, {
-        producto_sucursal_id: 'ps-1',
-        proveedor_id: 'prov-1',
-        cantidad: 10,
+        sucursal_id: 's-1',
+        proveedor_id: null,
+        items: [
+          { producto_sucursal_id: 'ps-1', cantidad: 10 },
+          { producto_sucursal_id: 'ps-2', cantidad: 5 },
+        ],
       }, ALCANCE);
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockCreado });
     });
 
-    it('debería retornar 400 si falta producto_sucursal_id', async () => {
-      req.body = { proveedor_id: 'prov-1', cantidad: 10 };
+    it('debería retornar 400 si no se envían items', async () => {
+      req.body = { sucursal_id: 's-1', items: [] };
       await controller.create(req, res as Response);
 
       expect(res.status).toHaveBeenCalledWith(400);
     });
 
-    it('debería retornar 400 si falta proveedor_id', async () => {
-      req.body = { producto_sucursal_id: 'ps-1', cantidad: 10 };
+    it('debería retornar 400 si falta producto_sucursal_id en algún ítem', async () => {
+      req.body = { items: [{ cantidad: 10 }] };
+      await controller.create(req, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+    });
+
+    it('debería retornar 400 si hay productos repetidos en el mismo pedido', async () => {
+      req.body = {
+        items: [
+          { producto_sucursal_id: 'ps-1', cantidad: 3 },
+          { producto_sucursal_id: 'ps-1', cantidad: 4 },
+        ],
+      };
       await controller.create(req, res as Response);
 
       expect(res.status).toHaveBeenCalledWith(400);
     });
 
     it('debería retornar 400 si cantidad es 0 o negativa', async () => {
-      req.body = { producto_sucursal_id: 'ps-1', proveedor_id: 'prov-1', cantidad: 0 };
+      req.body = { items: [{ producto_sucursal_id: 'ps-1', cantidad: 0 }] };
       await controller.create(req, res as Response);
 
       expect(res.status).toHaveBeenCalledWith(400);
@@ -115,7 +159,7 @@ describe('PedidoReposicionController', () => {
     it('debería retornar 500 ante un error genérico', async () => {
       vi.mocked(PedidoReposicionService.prototype.crear).mockRejectedValue(new Error('DB Error'));
 
-      req.body = { producto_sucursal_id: 'ps-1', proveedor_id: 'prov-1', cantidad: 10 };
+      req.body = { items: [{ producto_sucursal_id: 'ps-1', cantidad: 10 }] };
       await controller.create(req, res as Response);
 
       expect(res.status).toHaveBeenCalledWith(500);

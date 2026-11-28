@@ -63,6 +63,7 @@ export interface OperacionCrearData {
   cuentas?: OperacionCuentaInput[];
   compra?: {
     proveedor_id: string;
+    pedido_reposicion_id?: string | null;
     numero_remito?: string | null;
     numero_factura?: string | null;
     subtotal_ars?: number | null;
@@ -580,6 +581,16 @@ export class OperacionRepository {
 
       await this.insertExtension(client, id, data, reparto);
 
+      if (data.tipo === 'Compra' && data.compra?.pedido_reposicion_id) {
+        await this.vincularCompraAPedidoReposicion(
+          client,
+          tenantId,
+          data.sucursal_id,
+          data.compra.pedido_reposicion_id,
+          id
+        );
+      }
+
       if (reparto && reparto.cuentas.length > 0) {
         await this.insertCuentas(client, id, reparto.cuentas, data.fecha, null);
       }
@@ -701,6 +712,18 @@ export class OperacionRepository {
          WHERE id = $1`,
         [id, canceladorId]
       );
+
+      if (operacion.tipo_nombre === 'Compra') {
+        const { rows: pedidosVinculados } = await client.query(
+          `SELECT pedido_reposicion_id
+           FROM public.pedido_reposicion_compra
+           WHERE compra_operacion_id = $1`,
+          [id]
+        );
+        for (const row of pedidosVinculados) {
+          await this.recalcularEstadoPedidoReposicion(client, row.pedido_reposicion_id as string);
+        }
+      }
     });
     return this.findById(tenantId, id);
   }
@@ -1290,6 +1313,80 @@ export class OperacionRepository {
     if (!rows[0]) {
       throw new BusinessError('El cliente seleccionado no está habilitado para operar en esta sucursal.');
     }
+  }
+
+  private async vincularCompraAPedidoReposicion(
+    client: PoolClient,
+    tenantId: string,
+    sucursalId: string,
+    pedidoId: string,
+    compraOperacionId: string
+  ) {
+    const { rows } = await client.query(
+      `SELECT id, sucursal_id, estado
+       FROM public.pedido_reposicion
+       WHERE id = $1 AND tenant_id = $2
+       FOR UPDATE`,
+      [pedidoId, tenantId]
+    );
+    const pedido = rows[0];
+    if (!pedido) {
+      throw new BusinessError('El pedido de reposición indicado no existe.');
+    }
+    if (pedido.sucursal_id !== sucursalId) {
+      throw new BusinessError('La compra debe pertenecer a la misma sucursal que el pedido de reposición.');
+    }
+    if (pedido.estado === 'cancelado') {
+      throw new BusinessError('No se puede generar una compra desde un pedido cancelado.');
+    }
+
+    await client.query(
+      `INSERT INTO public.pedido_reposicion_compra (pedido_reposicion_id, compra_operacion_id)
+       VALUES ($1, $2)
+       ON CONFLICT (pedido_reposicion_id, compra_operacion_id) DO NOTHING`,
+      [pedidoId, compraOperacionId]
+    );
+
+    await this.recalcularEstadoPedidoReposicion(client, pedidoId);
+  }
+
+  private async recalcularEstadoPedidoReposicion(client: PoolClient, pedidoId: string) {
+    const { rows: prRows } = await client.query(
+      `SELECT estado FROM public.pedido_reposicion WHERE id = $1 FOR UPDATE`,
+      [pedidoId]
+    );
+    if (!prRows[0] || prRows[0].estado === 'cancelado') return;
+
+    const { rows: detalles } = await client.query(
+      `SELECT prd.cantidad,
+              COALESCE((
+                SELECT SUM(od.cantidad)::integer
+                FROM public.pedido_reposicion_compra prc
+                JOIN public.operacion o ON o.id = prc.compra_operacion_id
+                JOIN public.operacion_detalle od ON od.operacion_id = o.id
+                WHERE prc.pedido_reposicion_id = prd.pedido_reposicion_id
+                  AND od.producto_sucursal_id = prd.producto_sucursal_id
+                  AND o.cancelled_at IS NULL
+              ), 0) AS cantidad_comprada
+       FROM public.pedido_reposicion_detalle prd
+       WHERE prd.pedido_reposicion_id = $1`,
+      [pedidoId]
+    );
+
+    let nuevoEstado = 'pendiente';
+    if (detalles.length > 0) {
+      const algunoComprado = detalles.some((d) => Number(d.cantidad_comprada) > 0);
+      const todosCompletos = detalles.every((d) => Number(d.cantidad_comprada) >= Number(d.cantidad));
+      if (todosCompletos) nuevoEstado = 'completado';
+      else if (algunoComprado) nuevoEstado = 'parcial';
+    }
+
+    await client.query(
+      `UPDATE public.pedido_reposicion
+       SET estado = $2, updated_at = NOW()
+       WHERE id = $1`,
+      [pedidoId, nuevoEstado]
+    );
   }
 
   private async ajustarStockCompra(client: PoolClient, items: OperacionItemInput[]) {
