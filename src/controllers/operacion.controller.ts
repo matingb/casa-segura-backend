@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { OperacionService } from '../services/operacion.service';
-import { OperacionFiltros } from '../repositories/operacion.repository';
+import { OperacionFiltros, RecepcionInicialCompra } from '../repositories/operacion.repository';
 import { errorResponse, successResponse, paginatedResponse } from '../utils/response';
 import { normalizePaginationLimit } from '../utils/pagination';
 import { BusinessError, ConflictError, CatalogoError } from '../utils/errors';
@@ -28,6 +28,8 @@ export interface ValoresUnicosQuery {
   campo?: string;
 }
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 const TIPOS_VALIDOS = ['compra', 'venta', 'traslado', 'movimiento'];
 
 export interface OperacionCrearBody {
@@ -39,6 +41,7 @@ export interface OperacionCrearBody {
   modo_reparto?: 'porcentaje' | 'monto';
   items?: Array<{
     producto_sucursal_id?: string;
+    producto_id?: string;
     cantidad?: number;
     cantidad_impactada_stock?: number;
     [key: string]: unknown;
@@ -49,10 +52,49 @@ export interface OperacionCrearBody {
     monto_ars?: number;
     [key: string]: unknown;
   }>;
+  recepciones?: RecepcionInicialCompra[];
   compra?: { proveedor_id?: string; [key: string]: unknown };
   venta?: Record<string, unknown>;
   traslado?: { sucursal_destino_id?: string; [key: string]: unknown };
   movimiento?: { tipo?: string; monto_ars?: number; [key: string]: unknown };
+}
+
+function validarRecepcionesIniciales(body: OperacionCrearBody): void {
+  if (body.recepciones === undefined) return;
+  if (body.tipo !== 'compra' || !Array.isArray(body.recepciones)) {
+    throw new BusinessError('Las recepciones iniciales solo se pueden registrar en una compra.');
+  }
+  const sucursales = new Set<string>();
+  const cantidades = new Map<number, number>();
+  for (const recepcion of body.recepciones) {
+    if (!recepcion || typeof recepcion.sucursal_id !== 'string' || !UUID.test(recepcion.sucursal_id)
+        || !Array.isArray(recepcion.items) || recepcion.items.length === 0) {
+      throw new BusinessError('Cada recepción necesita una sucursal y al menos un producto.');
+    }
+    if (recepcion.pedido_reposicion_id !== undefined && !UUID.test(recepcion.pedido_reposicion_id)) {
+      throw new BusinessError('El pedido de reposición de la recepción no es válido.');
+    }
+    const sucursalId = recepcion.sucursal_id.toLowerCase();
+    if (sucursales.has(sucursalId)) throw new BusinessError('Agrupá los productos de una misma sucursal en una recepción.');
+    sucursales.add(sucursalId);
+    const indices = new Set<number>();
+    for (const item of recepcion.items) {
+      if (!item || !Number.isInteger(item.indice_item) || !Number.isInteger(item.cantidad) || item.cantidad <= 0) {
+        throw new BusinessError('Cada destino necesita un renglón de compra y una cantidad entera mayor a cero.');
+      }
+      const { indice_item: indice, cantidad } = item;
+      const linea = body.items?.[indice];
+      if (!linea || indices.has(indice)) {
+        throw new BusinessError('Cada producto solo puede figurar una vez por sucursal en la recepción.');
+      }
+      indices.add(indice);
+      const acumulado = (cantidades.get(indice) ?? 0) + cantidad;
+      if (acumulado > Number(linea.cantidad)) {
+        throw new BusinessError('Las cantidades a recibir superan las unidades compradas.');
+      }
+      cantidades.set(indice, acumulado);
+    }
+  }
 }
 
 export interface RegistrarPagoBody {
@@ -68,6 +110,9 @@ export interface RegistrarPagoBody {
 }
 
 export interface RegistrarImpactoStockBody {
+  solicitud_id?: string;
+  sucursal_id?: string;
+  pedido_reposicion_id?: string;
   items?: Array<{
     operacion_detalle_id?: string;
     cantidad?: number;
@@ -174,7 +219,11 @@ export class OperacionController {
     res: Response
   ): Promise<void> => {
     try {
-      const items = req.body.items;
+      const { items, solicitud_id } = req.body;
+      if (solicitud_id !== undefined && !UUID.test(solicitud_id)) {
+        res.status(400).json(errorResponse('El identificador de la recepción debe ser un UUID.'));
+        return;
+      }
       if (!items || items.length === 0) {
         res.status(400).json(errorResponse('Indicá al menos una línea con cantidad a impactar.'));
         return;
@@ -193,6 +242,9 @@ export class OperacionController {
       }
       const alcance = req.alcance!;
       const data = await service.registrarImpactoStock(alcance.tenantId, req.params.id, {
+        ...(solicitud_id ? { solicitud_id } : {}),
+        ...(req.body.sucursal_id ? { sucursal_id: req.body.sucursal_id } : {}),
+        ...(req.body.pedido_reposicion_id ? { pedido_reposicion_id: req.body.pedido_reposicion_id } : {}),
         items: items.map((item) => ({
           operacion_detalle_id: item.operacion_detalle_id!,
           cantidad: item.cantidad!,
@@ -286,12 +338,7 @@ export class OperacionController {
   ): Promise<void> => {
     try {
       const alcance = req.alcance!;
-      const data = await service.eliminarPago(alcance.tenantId, req.params.id, req.params.pagoId, alcance);
-      if (!data) {
-        res.status(404).json(errorResponse('Operación no encontrada'));
-        return;
-      }
-      res.status(200).json(successResponse(data));
+      await service.eliminarPago(alcance.tenantId, req.params.id, req.params.pagoId, alcance);
     } catch (error: unknown) {
       if (error instanceof ConflictError) {
         res.status(409).json(errorResponse(error.message));
@@ -365,11 +412,19 @@ export class OperacionController {
         res.status(400).json(errorResponse('El campo "tipo" es requerido y debe ser compra, venta, traslado o movimiento'));
         return;
       }
-      if (!body.sucursal_id) {
-        res.status(400).json(errorResponse('El campo "sucursal_id" es requerido'));
-        return;
+      const esCompra = body.tipo === 'compra';
+      if (esCompra) {
+        if (body.sucursal_id || body.compra?.pedido_reposicion_id || body.impactar_stock_ahora === true) {
+          res.status(400).json(errorResponse('Indicá la sucursal y el pedido al registrar la recepción.'));
+          return;
+        }
+      } else {
+        if (!body.sucursal_id) {
+          res.status(400).json(errorResponse('El campo "sucursal_id" es requerido'));
+          return;
+        }
+        exigirSucursal(alcance, body.sucursal_id, true);
       }
-      exigirSucursal(alcance, body.sucursal_id, true);
 
       if (body.tipo === 'compra' || body.tipo === 'venta' || body.tipo === 'traslado') {
         if (!body.items || body.items.length === 0) {
@@ -377,8 +432,13 @@ export class OperacionController {
           return;
         }
         for (const item of body.items) {
-          if (!item.producto_sucursal_id || !item.cantidad || item.cantidad <= 0) {
-            res.status(400).json(errorResponse('Cada item requiere "producto_sucursal_id" y "cantidad" mayor a 0'));
+          const productoValido = esCompra
+            ? item.producto_id && !item.producto_sucursal_id && !item.cantidad_impactada_stock
+            : item.producto_sucursal_id && !item.producto_id;
+          if (!productoValido || !Number.isInteger(item.cantidad) || !(item.cantidad! > 0)) {
+            res.status(400).json(errorResponse(esCompra
+              ? 'Cada renglón requiere un producto del catálogo general y una cantidad entera mayor a cero.'
+              : 'Cada item requiere "producto_sucursal_id" y "cantidad" mayor a 0'));
             return;
           }
         }
@@ -390,6 +450,8 @@ export class OperacionController {
           return;
         }
       }
+
+      validarRecepcionesIniciales(body);
 
       if (body.tipo === 'traslado') {
         if (!body.traslado?.sucursal_destino_id) {
@@ -471,9 +533,13 @@ export class OperacionController {
         }
       }
 
-      const data = await service.crear(tenantId, authId, { ...body, modo_reparto: modoReparto } as any);
+      const data = await service.crear(tenantId, authId, { ...body, modo_reparto: modoReparto } as any, alcance);
       res.status(201).json({ status: 'success', data });
     } catch (error: unknown) {
+      if (error instanceof ConflictError) {
+        res.status(409).json(errorResponse(error.message));
+        return;
+      }
       if (error instanceof CatalogoError) {
         res.status(error.status).json({ ...errorResponse(error.message), code: error.code });
         return;

@@ -75,10 +75,11 @@ const ITEMS_AGG_SQL = `
     LIMIT 1
   ) AS producto_codigo,
   (
-    SELECT COUNT(*)::integer
-    FROM public.pedido_reposicion_compra prc
-    JOIN public.operacion o ON o.id = prc.compra_operacion_id
-    WHERE prc.pedido_reposicion_id = pr.id
+    SELECT COUNT(DISTINCT o.id)::integer
+    FROM public.compra_recepcion cr
+    JOIN public.operacion_detalle od ON od.id = cr.operacion_detalle_id
+    JOIN public.operacion o ON o.id = od.operacion_id
+    WHERE cr.pedido_reposicion_id = pr.id
       AND o.cancelled_at IS NULL
   ) AS compras_count
 `;
@@ -301,12 +302,12 @@ export class PedidoReposicionRepository {
                 psc.cantidad_disponible,
                 psc.costo_efectivo_ars AS costo_reposicion_ars,
                 COALESCE((
-                  SELECT SUM(od.cantidad)::integer
-                  FROM public.pedido_reposicion_compra prc
-                  JOIN public.operacion o ON o.id = prc.compra_operacion_id
-                  JOIN public.operacion_detalle od ON od.operacion_id = o.id
-                  WHERE prc.pedido_reposicion_id = prd.pedido_reposicion_id
-                    AND od.producto_sucursal_id = prd.producto_sucursal_id
+                  SELECT SUM(cr.cantidad)::integer
+                  FROM public.compra_recepcion cr
+                  JOIN public.operacion_detalle od ON od.id = cr.operacion_detalle_id
+                  JOIN public.operacion o ON o.id = od.operacion_id
+                  WHERE cr.pedido_reposicion_id = prd.pedido_reposicion_id
+                    AND cr.producto_sucursal_id = prd.producto_sucursal_id
                     AND o.cancelled_at IS NULL
                 ), 0) AS cantidad_comprada
          FROM public.pedido_reposicion_detalle prd
@@ -317,7 +318,7 @@ export class PedidoReposicionRepository {
         [id]
       ),
       pool.query(
-        `SELECT prc.compra_operacion_id AS id,
+        `SELECT DISTINCT o.id,
                 o.fecha,
                 o.estado_financiero,
                 o.cancelled_at,
@@ -325,11 +326,12 @@ export class PedidoReposicionRepository {
                 c.numero_remito,
                 c.numero_factura,
                 pv.nombre AS proveedor_nombre
-         FROM public.pedido_reposicion_compra prc
-         JOIN public.operacion o ON o.id = prc.compra_operacion_id
+         FROM public.compra_recepcion cr
+         JOIN public.operacion_detalle od ON od.id = cr.operacion_detalle_id
+         JOIN public.operacion o ON o.id = od.operacion_id
          JOIN public.compra c ON c.operacion_id = o.id
          JOIN public.proveedor pv ON pv.id = c.proveedor_id
-         WHERE prc.pedido_reposicion_id = $1
+         WHERE cr.pedido_reposicion_id = $1
          ORDER BY o.fecha DESC`,
         [id]
       ),

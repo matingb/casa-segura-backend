@@ -64,9 +64,14 @@ export class OperacionService {
     return this.repo.findById(tenantId, id, alcance);
   }
 
-  async crear(tenantId: string, authId: string, body: Omit<OperacionCrearData, 'tipo'> & { tipo: string }) {
+  async crear(
+    tenantId: string,
+    authId: string,
+    body: Omit<OperacionCrearData, 'tipo'> & { tipo: string },
+    alcance: SucursalAlcance
+  ) {
     const tipo = TIPO_NOMBRE[body.tipo];
-    return this.repo.crear(tenantId, authId, { ...body, tipo });
+    return this.repo.crear(tenantId, authId, { ...body, tipo }, alcance);
   }
 
   async cancelar(tenantId: string, authId: string, id: string, alcance?: SucursalAlcance) {

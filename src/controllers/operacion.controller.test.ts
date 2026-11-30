@@ -3,7 +3,7 @@ import { Request, Response } from 'express';
 import { OperacionController } from './operacion.controller';
 import { OperacionService } from '../services/operacion.service';
 import { SucursalAlcance } from '../services/sucursal-alcance.service';
-import { BusinessError } from '../utils/errors';
+import { BusinessError, ConflictError } from '../utils/errors';
 
 vi.mock('../services/operacion.service');
 
@@ -280,16 +280,16 @@ describe('OperacionController', () => {
   });
 
   describe('eliminarPago', () => {
-    it('elimina un pago/cobro individual de la operación', async () => {
-      const mockOperacion = { id: 'op-1', estado_financiero: 'PENDIENTE' };
-      vi.mocked(OperacionService.prototype.eliminarPago).mockResolvedValue(mockOperacion as any);
+    it('devuelve conflicto al intentar eliminar un pago registrado', async () => {
+      const mensaje = 'Los pagos registrados forman parte del historial.';
+      vi.mocked(OperacionService.prototype.eliminarPago).mockRejectedValue(new ConflictError(mensaje));
       req.params = { id: 'op-1', pagoId: 'pago-1' };
 
       await controller.eliminarPago(req, res as Response);
 
       expect(OperacionService.prototype.eliminarPago).toHaveBeenCalledWith(TENANT_ID, 'op-1', 'pago-1', ALCANCE);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockOperacion });
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith({ status: 'error', message: mensaje });
     });
 
     it('devuelve 404 cuando el pago/cobro no existe', async () => {
@@ -323,7 +323,7 @@ describe('OperacionController', () => {
       expect(OperacionService.prototype.crear).toHaveBeenCalledWith(TENANT_ID, AUTH_ID, {
         ...baseVenta,
         modo_reparto: 'monto',
-      });
+      }, ALCANCE);
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.json).toHaveBeenCalledWith({ status: 'success', data: mockCreada });
     });
@@ -334,13 +334,48 @@ describe('OperacionController', () => {
 
       req.body = {
         tipo: 'compra',
-        sucursal_id: 's-1',
-        items: [{ producto_sucursal_id: 'ps-1', cantidad: 5 }],
+        items: [{ producto_id: 'p-1', cantidad: 5 }],
         compra: { proveedor_id: 'prov-1' },
       };
       await controller.create(req, res as Response);
 
       expect(res.status).toHaveBeenCalledWith(201);
+    });
+
+    it('acepta la recepción inicial en dos sucursales para la misma línea de compra', async () => {
+      const crear = vi.mocked(OperacionService.prototype.crear);
+      crear.mockResolvedValue({ id: 'op-2' } as never);
+      const recepciones = [
+        { sucursal_id: '00000000-0000-0000-0000-000000000020', items: [{ indice_item: 0, cantidad: 2 }] },
+        { sucursal_id: '00000000-0000-0000-0000-000000000021', items: [{ indice_item: 0, cantidad: 3 }] },
+      ];
+      req.body = {
+        tipo: 'compra',
+        items: [{ producto_id: 'p-1', cantidad: 5 }],
+        compra: { proveedor_id: 'prov-1' },
+        recepciones,
+      };
+      await controller.create(req, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(crear).toHaveBeenLastCalledWith(TENANT_ID, AUTH_ID, expect.objectContaining({ recepciones }), ALCANCE);
+    });
+
+    it('rechaza cuando la suma de destinos supera la cantidad comprada', async () => {
+      const crear = vi.mocked(OperacionService.prototype.crear).mockClear();
+      req.body = {
+        tipo: 'compra',
+        items: [{ producto_id: 'p-1', cantidad: 5 }],
+        compra: { proveedor_id: 'prov-1' },
+        recepciones: [
+          { sucursal_id: '00000000-0000-0000-0000-000000000020', items: [{ indice_item: 0, cantidad: 3 }] },
+          { sucursal_id: '00000000-0000-0000-0000-000000000021', items: [{ indice_item: 0, cantidad: 3 }] },
+        ],
+      };
+      await controller.create(req, res as Response);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(crear).not.toHaveBeenCalled();
     });
 
     it('rechaza una cantidad inicial a impactar superior a la cantidad comercial', async () => {
@@ -509,7 +544,8 @@ describe('OperacionController', () => {
         expect(OperacionService.prototype.crear).toHaveBeenCalledWith(
           TENANT_ID,
           AUTH_ID,
-          expect.objectContaining({ modo_reparto: 'porcentaje' })
+          expect.objectContaining({ modo_reparto: 'porcentaje' }),
+          ALCANCE
         );
       });
 
@@ -528,7 +564,8 @@ describe('OperacionController', () => {
         expect(OperacionService.prototype.crear).toHaveBeenCalledWith(
           TENANT_ID,
           AUTH_ID,
-          expect.objectContaining({ modo_reparto: 'monto' })
+          expect.objectContaining({ modo_reparto: 'monto' }),
+          ALCANCE
         );
       });
 

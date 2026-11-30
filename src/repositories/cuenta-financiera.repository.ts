@@ -141,7 +141,7 @@ export class CuentaFinancieraRepository {
       JOIN public.operacion o ON o.id = oc.operacion_id
       JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
       LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
-      LEFT JOIN public.usuario u ON u.id = us.usuario_id
+      LEFT JOIN public.usuario u ON u.id = COALESCE(o.usuario_id, us.usuario_id)
       LEFT JOIN public.sucursal s ON s.id = us.sucursal_id
       LEFT JOIN public.compra c ON c.operacion_id = o.id
       LEFT JOIN public.proveedor prov ON prov.id = c.proveedor_id

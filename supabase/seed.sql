@@ -1050,3 +1050,31 @@ SET saldo_actual = cf.saldo_inicial + COALESCE((
         WHERE oc.cuenta_financiera_id = cf.id
     ), 0)
 WHERE cf.tenant_id = '00000000-0000-0000-0000-000000000001';
+
+
+-- Las compras de ejemplo anteriores conservan las recepciones ya incluidas
+-- en el stock inicial. La cabecera y los renglones quedan centralizados.
+INSERT INTO public.compra_recepcion
+  (operacion_detalle_id, producto_sucursal_id, cantidad, fecha, historica)
+SELECT od.id, od.producto_sucursal_id, od.cantidad_impactada_stock,
+       COALESCE(od.ultima_modificacion_stock_at, o.fecha), true
+FROM public.operacion_detalle od
+JOIN public.compra c ON c.operacion_id = od.operacion_id
+JOIN public.operacion o ON o.id = c.operacion_id
+WHERE od.producto_sucursal_id IS NOT NULL AND od.cantidad_impactada_stock > 0;
+
+UPDATE public.operacion_detalle od
+SET producto_id = ps.producto_id, producto_sucursal_id = NULL
+FROM public.producto_sucursal ps, public.compra c
+WHERE od.operacion_id = c.operacion_id AND od.producto_sucursal_id = ps.id;
+
+UPDATE public.operacion o
+SET usuario_id = us.usuario_id, usuario_sucursal_id = NULL
+FROM public.usuario_sucursal us, public.compra c
+WHERE c.operacion_id = o.id AND us.id = o.usuario_sucursal_id;
+
+UPDATE public.operacion o SET movimientos_registrados = true
+WHERE EXISTS (SELECT 1 FROM public.operacion_cuenta oc WHERE oc.operacion_id = o.id)
+   OR EXISTS (SELECT 1 FROM public.operacion_detalle od
+              WHERE od.operacion_id = o.id AND od.cantidad_impactada_stock > 0)
+   OR EXISTS (SELECT 1 FROM public.traslado t WHERE t.operacion_id = o.id);
