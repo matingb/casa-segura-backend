@@ -288,7 +288,7 @@ export class PedidoReposicionRepository {
       exigirSucursal(alcance, pedido.sucursal_id as string);
     }
 
-    const [{ rows: items }, { rows: compras }] = await Promise.all([
+    const [{ rows: items }, { rows: compras }, { rows: traslados }] = await Promise.all([
       pool.query(
         `SELECT prd.id,
                 prd.pedido_reposicion_id,
@@ -309,7 +309,14 @@ export class PedidoReposicionRepository {
                   WHERE cr.pedido_reposicion_id = prd.pedido_reposicion_id
                     AND cr.producto_sucursal_id = prd.producto_sucursal_id
                     AND o.cancelled_at IS NULL
-                ), 0) AS cantidad_comprada
+                ), 0) AS cantidad_comprada,
+                COALESCE((
+                  SELECT SUM(od.cantidad)::integer FROM public.traslado t
+                  JOIN public.operacion_detalle od ON od.operacion_id = t.operacion_id
+                  JOIN public.producto_sucursal origen ON origen.id = od.producto_sucursal_id
+                  WHERE t.pedido_reposicion_id = prd.pedido_reposicion_id
+                    AND t.etapa = 'RECIBIDO' AND origen.producto_id = p.id
+                ), 0) AS cantidad_trasladada
          FROM public.pedido_reposicion_detalle prd
          JOIN public.producto_sucursal_catalogo psc ON psc.id = prd.producto_sucursal_id
          JOIN public.producto p ON p.id = psc.producto_id
@@ -335,15 +342,24 @@ export class PedidoReposicionRepository {
          ORDER BY o.fecha DESC`,
         [id]
       ),
+      pool.query(
+        `SELECT o.id, o.numero, t.etapa, s.nombre AS origen, o.cancelled_at IS NOT NULL AS cancelado
+         FROM public.traslado t
+         JOIN public.operacion o ON o.id = t.operacion_id AND o.tenant_id = $2
+         JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
+         JOIN public.sucursal s ON s.id = us.sucursal_id
+         WHERE t.pedido_reposicion_id = $1 ORDER BY o.fecha DESC`, [id, tenantId]
+      ),
     ]);
 
     return {
       ...pedido,
+      traslados,
       items: items.map((item) => ({
         ...item,
         cantidad: Number(item.cantidad),
         cantidad_comprada: Number(item.cantidad_comprada ?? 0),
-        cantidad_pendiente: Math.max(0, Number(item.cantidad) - Number(item.cantidad_comprada ?? 0)),
+        cantidad_pendiente: Math.max(0, Number(item.cantidad) - Number(item.cantidad_comprada ?? 0) - Number(item.cantidad_trasladada ?? 0)),
         costo_reposicion_ars: item.costo_reposicion_ars !== null && item.costo_reposicion_ars !== undefined
           ? Number(item.costo_reposicion_ars)
           : null,

@@ -9,6 +9,7 @@ const service = new CuentaFinancieraService();
 
 export interface CuentaFinancieraBody {
   nombre?: string;
+  activa?: boolean;
   saldo_inicial?: number | string;
   porcentaje_extra?: number | string;
 }
@@ -89,6 +90,10 @@ export class CuentaFinancieraController {
         return;
       }
 
+      if (!Number.isFinite(Number(saldo_inicial ?? 0)) || Number(saldo_inicial ?? 0) < 0) {
+        res.status(400).json(errorResponse('El saldo inicial debe ser un número mayor o igual a cero.'));
+        return;
+      }
       const data = await service.create(tenantId, {
         nombre,
         saldo_inicial: Number(saldo_inicial ?? 0),
@@ -111,7 +116,12 @@ export class CuentaFinancieraController {
       const { id } = req.params;
       const { nombre, saldo_inicial, porcentaje_extra } = req.body;
 
+      if (req.body.activa !== undefined && typeof req.body.activa !== 'boolean') {
+        res.status(400).json(errorResponse('El estado de la cuenta debe ser booleano.'));
+        return;
+      }
       const data = await service.update(tenantId, id, {
+        ...(req.body.activa === undefined ? {} : { activa: req.body.activa }),
         nombre,
         saldo_inicial: saldo_inicial !== undefined ? Number(saldo_inicial) : undefined,
         porcentaje_extra: porcentaje_extra !== undefined ? Number(porcentaje_extra) : undefined,

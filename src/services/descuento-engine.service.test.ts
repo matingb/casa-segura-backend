@@ -116,5 +116,13 @@ describe('DescuentoEngineService', () => {
     expect(resultado.resumen.totalFinal).toBe(28000);
     expect(resultado.resumen.gananciaTotalEstimada).toBe(8000);
     expect(resultado.resumen.hayTopeAplicado).toBe(true);
+
+    const consumidorFinal = await service.evaluarOperacion(TENANT_ID, SUCURSAL_ID, null, [
+      { productoSucursalId: 'ps-1', cantidad: 2 },
+    ], '1', { consumidorFinal: true });
+
+    expect(consumidorFinal.cliente).toBeNull();
+    expect(consumidorFinal.items[0].precioFinal).toBe(20000);
+    expect(consumidorFinal.items[0].resultadoCascada.aportes).toEqual([]);
   });
 });

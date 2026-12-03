@@ -5,6 +5,7 @@ import { getLimitSentinel, sliceWithHasMore } from '../utils/pagination';
 import { withTransaction } from '../utils/db-transaction';
 import { BusinessError, ConflictError, CatalogoError } from '../utils/errors';
 import { ProductoRepository } from './producto.repository';
+import { DescuentoEngineService } from '../services/descuento-engine.service';
 import { CotizacionRepository } from './cotizacion.repository';
 import { buildMultiOrderByClause, parseSortParam } from '../utils/sorting';
 import { ModoReparto, CuentaRepartoResuelta, ResultadoReparto, resolverReparto } from '../utils/reparto-cuentas';
@@ -16,7 +17,8 @@ export interface OperacionFiltros {
   tipo?: string;
   sucursal?: string;
   usuario?: string;
-  estado?: 'activas' | 'canceladas' | 'todas';
+  estado?: 'activas' | 'canceladas' | 'todas' | 'presupuestos';
+  numero?: string;
   estadoFinanciero?: EstadoFinanciero;
   estadoStock?: EstadoStock;
 }
@@ -58,7 +60,10 @@ export interface RecepcionInicialCompra {
 }
 
 export interface OperacionCrearData {
-  tipo: 'Compra' | 'Venta' | 'Traslado' | 'Movimiento';
+  tipo: 'Compra' | 'Venta' | 'Traslado' | 'Movimiento' | 'Ajuste';
+  es_presupuesto?: boolean;
+  revision?: number;
+  operacion_relacionada_id?: string;
   sucursal_id?: string;
   cotizacion_version_catalogo?: string;
   fecha?: string;
@@ -94,6 +99,7 @@ export interface OperacionCrearData {
   };
   traslado?: {
     sucursal_destino_id: string;
+    pedido_reposicion_id?: string;
     costo_flete_ars?: number | null;
   };
   movimiento?: {
@@ -150,6 +156,9 @@ export function calcularEstadoStock(
 
 const ESTADO_STOCK_EXPR = `
   CASE
+    WHEN o.es_presupuesto THEN NULL
+    WHEN to2.nombre = 'Traslado' THEN CASE t.etapa
+      WHEN 'RECIBIDO' THEN 'COMPLETO' WHEN 'EN_TRANSITO' THEN 'PARCIAL' ELSE 'PENDIENTE' END
     WHEN to2.nombre NOT IN ('Compra', 'Venta') THEN NULL
     WHEN NOT EXISTS (
       SELECT 1
@@ -180,12 +189,12 @@ export class OperacionRepository {
     let sucursalClause = '';
     if (sucursalId) {
       params.push(sucursalId);
-      sucursalClause = `AND us.sucursal_id = $${params.length}`;
+      sucursalClause = `AND (us.sucursal_id = $${params.length} OR t.sucursal_destino_id = $${params.length})`;
     }
     let alcanceClause = '';
     if (sucursalIds) {
       params.push(sucursalIds);
-      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]))`;
+      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]) OR t.sucursal_destino_id = ANY($${params.length}::uuid[]))`;
     }
     let tipoClause = '';
     if (tipoId) {
@@ -200,6 +209,7 @@ export class OperacionRepository {
              s.nombre       AS sucursal_nombre,
              us.sucursal_id AS sucursal_id,
              COALESCE(v.total_ars, c.total_ars, m.monto_ars, 0) AS monto,
+             t.etapa AS traslado_etapa,
              ${ESTADO_STOCK_SQL}
       FROM public.operacion o
       JOIN public.tipo_operacion   to2 ON to2.id = o.tipo_id
@@ -209,6 +219,7 @@ export class OperacionRepository {
       LEFT JOIN public.venta      v ON v.operacion_id = o.id
       LEFT JOIN public.compra     c ON c.operacion_id = o.id
       LEFT JOIN public.movimiento m ON m.operacion_id = o.id
+      LEFT JOIN public.traslado t ON t.operacion_id = o.id
       WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause}
       ORDER BY o.fecha DESC
     `;
@@ -230,12 +241,12 @@ export class OperacionRepository {
     let sucursalClause = '';
     if (sucursalId) {
       params.push(sucursalId);
-      sucursalClause = `AND us.sucursal_id = $${params.length}`;
+      sucursalClause = `AND (us.sucursal_id = $${params.length} OR t.sucursal_destino_id = $${params.length})`;
     }
     let alcanceClause = '';
     if (sucursalIds) {
       params.push(sucursalIds);
-      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]))`;
+      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]) OR t.sucursal_destino_id = ANY($${params.length}::uuid[]))`;
     }
     let tipoClause = '';
     if (tipoId) {
@@ -250,7 +261,8 @@ export class OperacionRepository {
               s.nombre       AS sucursal_nombre,
               us.sucursal_id AS sucursal_id,
               COALESCE(v.total_ars, c.total_ars, m.monto_ars, 0) AS monto,
-              ${ESTADO_STOCK_SQL}
+              t.etapa AS traslado_etapa,
+             ${ESTADO_STOCK_SQL}
        FROM public.operacion o
        JOIN public.tipo_operacion   to2 ON to2.id = o.tipo_id
        LEFT JOIN public.usuario_sucursal us  ON us.id  = o.usuario_sucursal_id
@@ -259,6 +271,7 @@ export class OperacionRepository {
        LEFT JOIN public.venta      v ON v.operacion_id = o.id
        LEFT JOIN public.compra     c ON c.operacion_id = o.id
        LEFT JOIN public.movimiento m ON m.operacion_id = o.id
+       LEFT JOIN public.traslado t ON t.operacion_id = o.id
        WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause}
        ORDER BY o.fecha DESC
        LIMIT $2 OFFSET $3`,
@@ -283,12 +296,12 @@ export class OperacionRepository {
     let sucursalClause = '';
     if (sucursalId) {
       params.push(sucursalId);
-      sucursalClause = `AND us.sucursal_id = $${params.length}`;
+      sucursalClause = `AND (us.sucursal_id = $${params.length} OR t.sucursal_destino_id = $${params.length})`;
     }
     let alcanceClause = '';
     if (sucursalIds) {
       params.push(sucursalIds);
-      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]))`;
+      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]) OR t.sucursal_destino_id = ANY($${params.length}::uuid[]))`;
     }
     let tipoClause = '';
     if (tipoId) {
@@ -298,6 +311,10 @@ export class OperacionRepository {
     const estadoClause = this.buildEstadoClause(estado);
 
     const filterClauses: string[] = [];
+    if (filtros?.numero) {
+      params.push(filtros.numero);
+      filterClauses.push(`strpos(lower(o.numero), lower($${params.length})) > 0`);
+    }
     if (filtros?.tipo) {
       params.push(filtros.tipo);
       filterClauses.push(`to2.nombre = $${params.length}`);
@@ -331,6 +348,7 @@ export class OperacionRepository {
       LEFT JOIN public.venta      v ON v.operacion_id = o.id
       LEFT JOIN public.compra     c ON c.operacion_id = o.id
       LEFT JOIN public.movimiento m ON m.operacion_id = o.id
+      LEFT JOIN public.traslado t ON t.operacion_id = o.id
       WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause} ${filtersSql}
     `;
     const dataParams = [...params, limit, offset];
@@ -341,6 +359,7 @@ export class OperacionRepository {
              s.nombre       AS sucursal_nombre,
              us.sucursal_id AS sucursal_id,
              COALESCE(v.total_ars, c.total_ars, m.monto_ars, 0) AS monto,
+             t.etapa AS traslado_etapa,
              ${ESTADO_STOCK_SQL}
       FROM public.operacion o
       JOIN public.tipo_operacion   to2 ON to2.id = o.tipo_id
@@ -350,6 +369,7 @@ export class OperacionRepository {
       LEFT JOIN public.venta      v ON v.operacion_id = o.id
       LEFT JOIN public.compra     c ON c.operacion_id = o.id
       LEFT JOIN public.movimiento m ON m.operacion_id = o.id
+      LEFT JOIN public.traslado t ON t.operacion_id = o.id
       WHERE o.tenant_id = $1 ${estadoClause} ${sucursalClause} ${alcanceClause} ${tipoClause} ${filtersSql}
       ORDER BY ${orderBy}
       LIMIT $${params.length + 1} OFFSET $${params.length + 2}
@@ -371,7 +391,7 @@ export class OperacionRepository {
     let alcanceClause = '';
     if (sucursalIds) {
       params.push(sucursalIds);
-      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]))`;
+      alcanceClause = `AND (to2.nombre = 'Compra' OR us.sucursal_id = ANY($${params.length}::uuid[]) OR t.sucursal_destino_id = ANY($${params.length}::uuid[]))`;
     }
 
     if (campo === 'tipo') {
@@ -380,6 +400,7 @@ export class OperacionRepository {
          FROM public.operacion o
          JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
          LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
+         LEFT JOIN public.traslado t ON t.operacion_id = o.id
          WHERE o.tenant_id = $1 ${alcanceClause} AND to2.nombre IS NOT NULL
          ORDER BY valor`,
         params
@@ -394,6 +415,7 @@ export class OperacionRepository {
          JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
          LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
          LEFT JOIN public.sucursal s ON s.id = us.sucursal_id
+         LEFT JOIN public.traslado t ON t.operacion_id = o.id
          WHERE o.tenant_id = $1 ${alcanceClause} AND s.nombre IS NOT NULL
          ORDER BY valor`,
         params
@@ -408,6 +430,7 @@ export class OperacionRepository {
          JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
          LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
          JOIN public.usuario u ON u.id = COALESCE(o.usuario_id, us.usuario_id)
+         LEFT JOIN public.traslado t ON t.operacion_id = o.id
          WHERE o.tenant_id = $1 ${alcanceClause} AND u.nombre IS NOT NULL
          ORDER BY valor`,
         params
@@ -428,6 +451,7 @@ export class OperacionRepository {
              us.sucursal_id AS sucursal_id,
              -- Venta
              v.cliente_id   AS cliente_id,
+             v.numero_comprobante AS venta_numero_comprobante,
              cl.nombre      AS cliente_nombre,
              cl.razon_social AS cliente_razon_social,
              v.subtotal_ars AS venta_subtotal_ars,
@@ -443,6 +467,12 @@ export class OperacionRepository {
              prov.nombre      AS proveedor_nombre,
              -- Traslado
              t.costo_flete_ars AS traslado_costo_flete_ars,
+             t.etapa AS traslado_etapa,
+             t.pedido_reposicion_id,
+             t.flete_pendiente,
+             origen_pre.id AS presupuesto_origen_id,
+             origen_pre.numero AS presupuesto_origen_numero,
+             relacionada.numero AS operacion_relacionada_numero,
              s_dest.id        AS sucursal_destino_id,
              s_dest.nombre    AS sucursal_destino_nombre,
              -- Movimiento
@@ -461,6 +491,8 @@ export class OperacionRepository {
       LEFT JOIN public.proveedor prov ON prov.id = c.proveedor_id
       LEFT JOIN public.traslado t ON t.operacion_id = o.id
       LEFT JOIN public.sucursal s_dest ON s_dest.id = t.sucursal_destino_id
+      LEFT JOIN public.operacion origen_pre ON origen_pre.operacion_convertida_id = o.id AND origen_pre.tenant_id = o.tenant_id
+      LEFT JOIN public.operacion relacionada ON relacionada.id = o.operacion_relacionada_id AND relacionada.tenant_id = o.tenant_id
       LEFT JOIN public.movimiento m ON m.operacion_id = o.id
       WHERE o.tenant_id = $1 AND o.id = $2
     `;
@@ -469,7 +501,7 @@ export class OperacionRepository {
     if (!opRows[0]) return null;
 
     const op = opRows[0];
-    if (alcance && op.tipo_nombre !== 'Compra') {
+    if (alcance && op.tipo_nombre !== 'Compra' && !alcance.sucursalIds.includes(op.sucursal_destino_id)) {
       exigirSucursal(alcance, op.sucursal_id as string);
     }
 
@@ -516,7 +548,7 @@ export class OperacionRepository {
       ORDER BY oc.fecha_efectiva ASC, cf.nombre ASC
     `;
 
-    const [{ rows: items }, { rows: cuentas }, { rows: recepciones }] = await Promise.all([
+    const [{ rows: items }, { rows: cuentas }, { rows: recepciones }, { rows: documentos }] = await Promise.all([
       pool.query(itemsQuery, [id, tenantId]),
       pool.query(cuentasQuery, [id]),
       op.tipo_nombre === 'Compra'
@@ -530,18 +562,49 @@ export class OperacionRepository {
            JOIN public.producto p ON p.id = ps.producto_id AND p.tenant_id = $2
            JOIN public.sucursal s ON s.id = ps.sucursal_id AND s.tenant_id = $2
            LEFT JOIN public.usuario u ON u.id = cr.usuario_id
-           WHERE od.operacion_id = $1
+           WHERE od.operacion_id = $1 AND ($3::uuid[] IS NULL OR s.id = ANY($3))
            ORDER BY cr.fecha DESC, cr.id`,
-          [id, tenantId]
+          [id, tenantId, alcance?.sucursalIds ?? null]
         )
         : { rows: [] },
+      pool.query(
+        `SELECT d.id, d.numero, d.clase, d.fecha, d.lineas, u.nombre AS usuario_nombre, s.nombre AS sucursal_nombre
+         FROM public.operacion_documento d
+         LEFT JOIN public.usuario u ON u.id = d.usuario_id
+         LEFT JOIN public.sucursal s ON s.id = d.sucursal_id
+         WHERE d.operacion_id = $1 AND ($2::uuid[] IS NULL OR d.sucursal_id IS NULL OR d.sucursal_id = ANY($2))
+         ORDER BY d.fecha, d.numero`,
+        [id, op.tipo_nombre === 'Compra' || op.tipo_nombre === 'Traslado' ? alcance?.sucursalIds ?? null : null]
+      ),
     ]);
+
+    const puedeOperarOrigen = !alcance || alcance.sucursalesActivasIds.includes(op.sucursal_id);
+    const pendiente = !op.cancelled_at && !op.operacion_convertida_id && !op.movimientos_registrados;
+    const comercial = op.tipo_nombre === 'Compra' || op.tipo_nombre === 'Venta';
+    const puedeModificar = pendiente && (op.tipo_nombre === 'Compra' || puedeOperarOrigen);
 
     return {
       ...op,
-      estado_stock: op.tipo_nombre === 'Compra' || op.tipo_nombre === 'Venta'
-        ? calcularEstadoStock(items)
-        : null,
+      flete_pendiente: puedeModificar ? op.flete_pendiente : undefined,
+      documentos,
+      acciones: {
+        editar: puedeModificar && (comercial || op.traslado_etapa === 'PENDIENTE_DESPACHO'),
+        cancelar: puedeModificar,
+        convertir: puedeModificar && op.es_presupuesto,
+        registrar_stock: comercial && !op.es_presupuesto && !op.cancelled_at
+          && (op.tipo_nombre === 'Compra' ? !alcance || alcance.sucursalesActivasIds.length > 0 : puedeOperarOrigen),
+        registrar_pago: comercial && !op.es_presupuesto && !op.cancelled_at
+          && (op.tipo_nombre === 'Compra' || puedeOperarOrigen),
+        despachar: !op.cancelled_at && op.traslado_etapa === 'PENDIENTE_DESPACHO' && puedeOperarOrigen,
+        ajustar: !op.cancelled_at && (op.traslado_etapa === 'EN_TRANSITO' || op.traslado_etapa === 'RECIBIDO')
+          && (puedeOperarOrigen || !alcance || alcance.sucursalesActivasIds.includes(op.sucursal_destino_id)),
+        recibir: !op.cancelled_at && op.traslado_etapa === 'EN_TRANSITO'
+          && (!alcance || alcance.sucursalesActivasIds.includes(op.sucursal_destino_id)),
+      },
+      estado_stock: op.es_presupuesto ? null : comercial ? calcularEstadoStock(items)
+        : op.traslado_etapa === 'RECIBIDO' ? 'COMPLETO'
+        : op.traslado_etapa === 'EN_TRANSITO' ? 'PARCIAL'
+        : op.traslado_etapa === 'PENDIENTE_DESPACHO' ? 'PENDIENTE' : null,
       items,
       cuentas,
       recepciones,
@@ -552,119 +615,263 @@ export class OperacionRepository {
   }
 
   async crear(tenantId: string, authId: string, data: OperacionCrearData, alcance?: SucursalAlcance) {
-    const operacionId = await withTransaction(async (client) => {
-      let contextoVenta: Awaited<ReturnType<CotizacionRepository['obtenerPorSucursal']>> | undefined;
-      if (data.tipo === 'Venta') {
-        if (!data.sucursal_id) throw new CatalogoError('La sucursal es obligatoria para confirmar los precios.', 'CONTEXTO_INVALIDO', 400);
-        contextoVenta = await new CotizacionRepository().obtenerPorSucursal(tenantId, data.sucursal_id, client);
-        if (data.tipo === 'Venta' && (typeof data.cotizacion_version_catalogo !== 'string' || data.cotizacion_version_catalogo.length === 0)) {
-          throw new CatalogoError('Actualizá la evaluación de precios antes de confirmar la venta.', 'COTIZACION_REQUERIDA', 409);
-        }
-        if (data.cotizacion_version_catalogo !== undefined && data.cotizacion_version_catalogo !== contextoVenta.cotizacion_version) {
-          throw new CatalogoError('Cambió la cotización del catálogo. Revisá los precios antes de confirmar la operación.', 'COTIZACION_CAMBIO', 409);
-        }
-      }
-      const esCompra = data.tipo === 'Compra';
-      if (!esCompra && !data.sucursal_id) throw new BusinessError('La sucursal es obligatoria.');
-      const usuarioSucursalId = esCompra ? null
-        : await this.resolverUsuarioSucursal(client, tenantId, authId, data.sucursal_id!);
-      const usuarioId = esCompra ? await this.resolverUsuario(client, tenantId, authId) : null;
-      if (esCompra) await this.validarCompra(client, tenantId, data);
-      const tipoId = await this.resolverTipoId(client, data.tipo);
-      const esOperacionComercial = data.tipo === 'Compra' || data.tipo === 'Venta';
-      const registrarFinanzasAhora = !esOperacionComercial
-        || data.registrar_finanzas_ahora === true
-        || (data.registrar_finanzas_ahora === undefined && (data.cuentas?.length ?? 0) > 0);
+    const id = await withTransaction((client) => this.guardarOperacion(client, tenantId, authId, data, alcance));
+    return this.findById(tenantId, id, alcance);
+  }
 
-      // El reparto entre cuentas se resuelve antes de insertar nada: define los
-      // montos reales de cada cuenta y el total de la operación (con recargos).
-      const reparto = registrarFinanzasAhora
-        ? await this.resolverRepartoCuentas(client, tenantId, data)
-        : null;
-      const estadoFinanciero: EstadoFinanciero | null = esOperacionComercial
-        ? (registrarFinanzasAhora ? 'SALDADA' : 'PENDIENTE')
-        : null;
-
-      const { rows: opRows } = await client.query(
-        `INSERT INTO public.operacion (tenant_id, usuario_sucursal_id, tipo_id, fecha, estado_financiero, usuario_id)
-         VALUES ($1, $2, $3, COALESCE($4, NOW()), $5, $6)
-         RETURNING id`,
-        [tenantId, usuarioSucursalId, tipoId, data.fecha ?? null, estadoFinanciero, usuarioId]
+  async modificar(tenantId: string, authId: string, id: string, data: OperacionCrearData, alcance: SucursalAlcance, convertir: boolean) {
+    const resultado = await withTransaction(async (client) => {
+      const { rows: [actual] } = await client.query(
+        `SELECT o.*, to2.nombre AS tipo_nombre, us.sucursal_id
+         FROM public.operacion o JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
+         LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
+         WHERE o.tenant_id = $1 AND o.id = $2 FOR UPDATE OF o`,
+        [tenantId, id]
       );
-      const id = opRows[0].id as string;
-
-      const itemsConImpactoInicial = (data.items ?? []).map((item) => ({
-        ...item,
-        cantidad_impactada_stock: data.tipo === 'Venta'
-          ? item.cantidad_impactada_stock ?? (data.impactar_stock_ahora === false ? 0 : item.cantidad)
-          : 0,
-      }));
-      const itemsAImpactarAhora = itemsConImpactoInicial
-        .filter((item) => Number(item.cantidad_impactada_stock) > 0)
-        .map((item) => ({ ...item, cantidad: Number(item.cantidad_impactada_stock) }));
-
-      const detalleIds = await this.insertDetalle(client, id, itemsConImpactoInicial, esOperacionComercial);
-
-      if (data.tipo === 'Venta' && data.venta?.cliente_id) {
-        await this.validarClienteVenta(client, tenantId, data.sucursal_id!, data.venta.cliente_id);
+      if (!actual) throw new CatalogoError('Operación no encontrada.', 'RECURSO_NO_DISPONIBLE', 404);
+      if (actual.tipo_nombre !== 'Compra') exigirSucursal(alcance, actual.sucursal_id, true);
+      if (convertir && actual.operacion_convertida_id) return actual.operacion_convertida_id as string;
+      if (actual.cancelled_at || actual.movimientos_registrados || actual.operacion_convertida_id) {
+        throw new ConflictError('La operación ya cambió de estado o tiene movimientos. Volvé al detalle actualizado.');
       }
-
-      await this.insertExtension(client, id, data, reparto);
-
-      if (reparto && reparto.cuentas.length > 0) {
-        await this.insertCuentas(client, id, reparto.cuentas, data.fecha, null);
+      if (actual.revision !== data.revision) {
+        throw new ConflictError('La operación fue editada. Volvé al detalle actualizado.');
       }
-
-      const cuentasResueltas = reparto?.cuentas ?? [];
-
-      switch (data.tipo) {
-        case 'Compra': {
-          const recepciones = [...(data.recepciones ?? [])].sort((a, b) => a.sucursal_id.localeCompare(b.sucursal_id));
-          for (const recepcion of recepciones) {
-            const items = recepcion.items.map(({ indice_item, cantidad }) => {
-              const operacion_detalle_id = detalleIds[indice_item];
-              if (!operacion_detalle_id) throw new BusinessError('Alguna de las líneas no pertenece a la compra.');
-              return { operacion_detalle_id, cantidad };
-            });
-            await this.registrarRecepcionCompra(
-              client, tenantId, id, { ...recepcion, items }, alcance
-            );
-          }
-          await this.ajustarSaldos(client, cuentasResueltas, 'debito');
-          break;
-        }
-        case 'Venta':
-          await this.validarMargenMinimo(client, data.items ?? [], tenantId, data.sucursal_id!, data.cotizacion_version_catalogo, contextoVenta!);
-          await this.ajustarStockVenta(client, itemsAImpactarAhora);
-          await this.ajustarSaldos(client, cuentasResueltas, 'credito');
-          break;
-        case 'Traslado':
-          await this.ajustarStockTraslado(client, data.items ?? [], data.traslado!.sucursal_destino_id);
-          if (data.traslado?.costo_flete_ars) {
-            await this.ajustarSaldos(client, cuentasResueltas, 'debito');
-          }
-          break;
-        case 'Movimiento': {
-          const direccion = data.movimiento!.tipo === 'ingreso' ? 'credito' : 'debito';
-          await this.ajustarSaldos(client, cuentasResueltas, direccion);
-          break;
-        }
+      if (actual.tipo_nombre !== data.tipo || (actual.sucursal_id ?? undefined) !== data.sucursal_id) {
+        throw new BusinessError('El tipo y la sucursal de origen deben coincidir con la operación original.');
       }
+      if (convertir && !actual.es_presupuesto) throw new BusinessError('Solo se puede convertir un presupuesto.');
 
-      if (itemsAImpactarAhora.length > 0 || cuentasResueltas.length > 0 || data.tipo === 'Traslado') {
-        await this.marcarImpacto(client, id);
+      const datos = { ...data, es_presupuesto: actual.es_presupuesto && !convertir };
+      if (!convertir) {
+        datos.recepciones = [];
+        datos.cuentas = datos.tipo === 'Traslado' ? data.cuentas : [];
+        datos.registrar_finanzas_ahora = false;
       }
-
-      return id;
+      const resultadoId = await this.guardarOperacion(client, tenantId, authId, datos, alcance, convertir ? undefined : id);
+      if (convertir) {
+        await client.query(
+          `UPDATE public.operacion SET operacion_convertida_id = $2, updated_at = NOW()
+           WHERE id = $1`, [id, resultadoId]
+        );
+      }
+      return resultadoId;
     });
+    return this.findById(tenantId, resultado, alcance);
+  }
 
-    return this.findById(tenantId, operacionId);
+  private async guardarOperacion(
+    client: PoolClient, tenantId: string, authId: string, data: OperacionCrearData,
+    alcance?: SucursalAlcance, edicionId?: string
+  ): Promise<string> {
+    const esPresupuesto = data.es_presupuesto === true;
+    if (esPresupuesto && data.tipo !== 'Compra' && data.tipo !== 'Venta') {
+      throw new BusinessError('Solo las compras y ventas pueden guardarse como presupuesto.');
+    }
+    let contextoVenta: Awaited<ReturnType<CotizacionRepository['obtenerPorSucursal']>> | undefined;
+    if (data.tipo === 'Venta') {
+      if (!data.sucursal_id) throw new CatalogoError('La sucursal es obligatoria para confirmar los precios.', 'CONTEXTO_INVALIDO', 400);
+      contextoVenta = await new CotizacionRepository().obtenerPorSucursal(tenantId, data.sucursal_id, client);
+      if (!esPresupuesto && (typeof data.cotizacion_version_catalogo !== 'string' || data.cotizacion_version_catalogo.length === 0)) {
+        throw new CatalogoError('Actualizá la evaluación de precios antes de confirmar la venta.', 'COTIZACION_REQUERIDA', 409);
+      }
+      if (!esPresupuesto && data.cotizacion_version_catalogo !== undefined && data.cotizacion_version_catalogo !== contextoVenta.cotizacion_version) {
+        throw new CatalogoError('Cambió la cotización del catálogo. Revisá los precios antes de confirmar la operación.', 'COTIZACION_CAMBIO', 409);
+      }
+    }
+    if (data.tipo === 'Venta' && !esPresupuesto) {
+      const clienteId = data.venta?.cliente_id;
+      if (clienteId) await this.validarClienteVenta(client, tenantId, data.sucursal_id!, clienteId);
+      const items = data.items ?? [];
+      const evaluacion = await new DescuentoEngineService().evaluarOperacion(
+        tenantId, data.sucursal_id!, clienteId,
+        items.map((item) => ({
+          productoSucursalId: item.producto_sucursal_id, cantidad: item.cantidad,
+          precioManual: clienteId ? undefined : item.precio_unit_ars,
+        })),
+        data.cotizacion_version_catalogo, { consumidorFinal: !clienteId, client }
+      );
+      if (evaluacion.items.length !== items.length) throw new BusinessError('Algún producto de la venta ya no está disponible.');
+      const valor = (precio: number) => Number.isFinite(precio) && precio >= 0;
+      const itemsConfirmados = items.map((item, indice) => {
+        const precio = evaluacion.items[indice].precioFinal;
+        if (!valor(precio)) throw new BusinessError('El precio unitario de venta no es válido.');
+        if (clienteId && item.precio_unit_ars != null && Math.abs(item.precio_unit_ars - precio) > 0.01) {
+          throw new CatalogoError('Cambió el precio con los descuentos del cliente. Actualizá los precios antes de confirmar.', 'PRECIO_CAMBIO', 409);
+        }
+        return { ...item, precio_unit_ars: precio };
+      });
+      const subtotal = redondearMonto(itemsConfirmados.reduce((suma, item) => suma + redondearMonto(item.precio_unit_ars * item.cantidad), 0));
+      const descuento = Number(data.venta?.descuento_ars ?? 0);
+      if (!valor(descuento) || descuento > subtotal) throw new BusinessError('El descuento no puede superar el subtotal.');
+      data = { ...data, items: itemsConfirmados, venta: {
+        ...data.venta, subtotal_ars: subtotal, total_ars: redondearMonto(subtotal - descuento),
+      } };
+    }
+    const esCompra = data.tipo === 'Compra';
+    if (!esCompra && !data.sucursal_id) throw new BusinessError('La sucursal es obligatoria.');
+    const usuarioSucursalId = esCompra ? null
+      : await this.resolverUsuarioSucursal(client, tenantId, authId, data.sucursal_id!);
+    const usuarioId = esCompra ? await this.resolverUsuario(client, tenantId, authId) : null;
+    if (esCompra) await this.validarCompra(client, tenantId, data);
+    const tipoId = await this.resolverTipoId(client, data.tipo);
+    if (data.tipo === 'Traslado' || ((data.tipo === 'Ajuste' || data.tipo === 'Movimiento') && data.items?.length)) {
+      await this.validarProductosSucursal(client, tenantId, data.sucursal_id!, data.items ?? []);
+    }
+    if (data.operacion_relacionada_id) {
+      const { rows: [trasladoRelacionado] } = await client.query(
+        `SELECT t.etapa, t.sucursal_destino_id, us.sucursal_id
+         FROM public.traslado t JOIN public.operacion o ON o.id = t.operacion_id
+         JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
+         WHERE o.id = $1 AND o.tenant_id = $2 AND o.cancelled_at IS NULL`,
+        [data.operacion_relacionada_id, tenantId]
+      );
+      if (data.tipo !== 'Ajuste' || !trasladoRelacionado || trasladoRelacionado.etapa === 'PENDIENTE_DESPACHO'
+          || ![trasladoRelacionado.sucursal_id, trasladoRelacionado.sucursal_destino_id].includes(data.sucursal_id)) {
+        throw new BusinessError('El ajuste debe corresponder a una sucursal de un traslado despachado.');
+      }
+    }
+    if (data.tipo === 'Traslado') {
+      const pedidoId = data.traslado?.pedido_reposicion_id;
+      if (alcance && pedidoId) exigirSucursal(alcance, data.traslado!.sucursal_destino_id);
+      await this.validarDestinoTraslado(client, tenantId, data);
+    }
+    const esOperacionComercial = data.tipo === 'Compra' || data.tipo === 'Venta';
+    const registrarFinanzasAhora = !esPresupuesto && (!esOperacionComercial
+      || data.registrar_finanzas_ahora === true
+      || (data.registrar_finanzas_ahora === undefined && (data.cuentas?.length ?? 0) > 0));
+
+    // El reparto entre cuentas se resuelve antes de insertar nada: define los
+    // montos reales de cada cuenta y el total de la operación (con recargos).
+    const reparto = registrarFinanzasAhora
+      ? await this.resolverRepartoCuentas(client, tenantId, data)
+      : null;
+    const estadoFinanciero: EstadoFinanciero | null = esOperacionComercial && !esPresupuesto
+      ? (registrarFinanzasAhora ? 'SALDADA' : 'PENDIENTE')
+      : null;
+
+    let id: string;
+    if (edicionId) {
+      const tabla = { Compra: 'compra', Venta: 'venta', Traslado: 'traslado' } as const;
+      if (data.tipo !== 'Compra' && data.tipo !== 'Venta' && data.tipo !== 'Traslado') {
+        throw new BusinessError('Este tipo de operación no admite edición.');
+      }
+      await client.query(`DELETE FROM public.${tabla[data.tipo]} WHERE operacion_id = $1`, [edicionId]);
+      await client.query('DELETE FROM public.operacion_detalle WHERE operacion_id = $1', [edicionId]);
+      await client.query(
+        `UPDATE public.operacion
+         SET fecha = COALESCE($2, fecha), updated_at = NOW(), revision = revision + 1
+         WHERE id = $1`,
+        [edicionId, data.fecha ?? null]
+      );
+      id = edicionId;
+    } else {
+      const { rows } = await client.query(
+        `INSERT INTO public.operacion
+           (tenant_id, usuario_sucursal_id, tipo_id, fecha, estado_financiero, usuario_id, es_presupuesto, operacion_relacionada_id)
+         VALUES ($1, $2, $3, COALESCE($4, NOW()), $5, $6, $7, $8) RETURNING id`,
+        [tenantId, usuarioSucursalId, tipoId, data.fecha ?? null, estadoFinanciero, usuarioId, esPresupuesto, data.operacion_relacionada_id ?? null]
+      );
+      id = rows[0].id as string;
+    }
+
+    const itemsConImpactoInicial = (data.items ?? []).map((item) => ({
+      ...item,
+      cantidad_impactada_stock: data.tipo === 'Venta' && !esPresupuesto && !edicionId && data.impactar_stock_ahora !== false
+        ? item.cantidad_impactada_stock ?? item.cantidad
+        : 0,
+    }));
+    const itemsAImpactarAhora = itemsConImpactoInicial
+      .filter((item) => Number(item.cantidad_impactada_stock) > 0)
+      .map((item) => ({ ...item, cantidad: Number(item.cantidad_impactada_stock) }));
+
+    const detalleIds = await this.insertDetalle(client, id, itemsConImpactoInicial, esOperacionComercial);
+
+    if (esPresupuesto && data.tipo === 'Venta' && data.venta?.cliente_id) {
+      await this.validarClienteVenta(client, tenantId, data.sucursal_id!, data.venta.cliente_id);
+    }
+
+    await this.insertExtension(client, id, data, reparto);
+
+    if (esPresupuesto) {
+      if (data.tipo === 'Venta') await this.validarProductosSucursal(client, tenantId, data.sucursal_id!, data.items ?? []);
+      return id;
+    }
+
+    const actorId = alcance?.usuarioId ?? usuarioId ?? await this.resolverUsuario(client, tenantId, authId);
+    if (reparto && reparto.cuentas.length > 0 && data.tipo !== 'Traslado') {
+      await this.insertCuentas(client, id, reparto.cuentas, data.fecha, null);
+    }
+
+    const cuentasResueltas = reparto?.cuentas ?? [];
+    const registrosStock: Array<{
+      sucursal?: string;
+      clase: 'RECEPCION' | 'ENTREGA' | 'AJUSTE_STOCK';
+      lineas: object[];
+    }> = [];
+
+    switch (data.tipo) {
+      case 'Compra': {
+        await this.actualizarCostoCompra(client, tenantId, data.items ?? []);
+        const recepciones = [...(data.recepciones ?? [])].sort((a, b) => a.sucursal_id.localeCompare(b.sucursal_id));
+        for (const recepcion of recepciones) {
+          const items = recepcion.items.map(({ indice_item, cantidad }) => {
+            const operacion_detalle_id = detalleIds[indice_item];
+            if (!operacion_detalle_id) throw new BusinessError('Alguna de las líneas no pertenece a la compra.');
+            return { operacion_detalle_id, cantidad };
+          });
+          const lineas = await this.registrarRecepcionCompra(client, tenantId, id, { ...recepcion, items }, alcance);
+          if (lineas) registrosStock.push({ clase: 'RECEPCION', sucursal: recepcion.sucursal_id, lineas });
+        }
+        await this.ajustarSaldos(client, cuentasResueltas, 'debito');
+        break;
+      }
+      case 'Venta':
+        await this.validarMargenMinimo(client, data.items ?? [], tenantId, data.sucursal_id!, data.cotizacion_version_catalogo, contextoVenta!);
+        const salida = await this.moverStock(client, itemsAImpactarAhora, -1);
+        if (salida.length) registrosStock.push({ clase: 'ENTREGA', sucursal: data.sucursal_id, lineas: salida });
+        await this.ajustarSaldos(client, cuentasResueltas, 'credito');
+        break;
+      case 'Traslado':
+        break;
+      case 'Movimiento':
+      case 'Ajuste': {
+        const signo = this.esCredito(data) ? 1 : -1;
+        await this.ajustarSaldos(client, cuentasResueltas, signo > 0 ? 'credito' : 'debito');
+        if (data.items?.length) {
+          const lineas = await this.moverStock(client, data.items, signo);
+          await client.query(
+            `UPDATE public.operacion_detalle SET cantidad_impactada_stock = cantidad,
+              ultima_modificacion_stock_at = NOW() WHERE operacion_id = $1`, [id]
+          );
+          registrosStock.push({
+            clase: 'AJUSTE_STOCK', sucursal: data.sucursal_id,
+            lineas: lineas.map((linea) => ({ ...linea, motivo: data.movimiento?.descripcion })),
+          });
+          await this.marcarImpacto(client, id);
+        }
+        break;
+      }
+    }
+
+    if (cuentasResueltas.length && data.tipo !== 'Traslado') {
+      await this.documentarPago(client, tenantId, id, actorId, data.sucursal_id, cuentasResueltas,
+        this.esCredito(data) ? 'COBRO' : 'PAGO', data.fecha);
+    }
+    for (const registro of registrosStock) {
+      await this.documentar(client, tenantId, id, actorId, registro.sucursal, registro.clase, registro.lineas);
+    }
+    if (itemsAImpactarAhora.length > 0 || (cuentasResueltas.length > 0 && data.tipo !== 'Traslado')) {
+      await this.marcarImpacto(client, id);
+    }
+
+    return id;
   }
 
   async cancelar(tenantId: string, authId: string, id: string, alcance?: SucursalAlcance) {
     await withTransaction(async (client) => {
       const { rows } = await client.query(
-        `SELECT o.id, o.cancelled_at, o.movimientos_registrados, to2.nombre AS tipo_nombre, us.sucursal_id
+        `SELECT o.id, o.cancelled_at, o.movimientos_registrados, o.operacion_convertida_id, to2.nombre AS tipo_nombre, us.sucursal_id
          FROM public.operacion o
          JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
          LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
@@ -676,7 +883,7 @@ export class OperacionRepository {
       if (!operacion) throw new BusinessError('Operación no encontrada');
       const esCompra = operacion.tipo_nombre === 'Compra';
       if (alcance && !esCompra) exigirSucursal(alcance, operacion.sucursal_id, true);
-      if (operacion.cancelled_at) throw new ConflictError('La operación ya fue cancelada.');
+      if (operacion.cancelled_at || operacion.operacion_convertida_id) throw new ConflictError('La operación ya fue cancelada o convertida.');
       if (operacion.movimientos_registrados) {
         throw new ConflictError('La operación ya tiene movimientos de stock o finanzas.');
       }
@@ -691,7 +898,7 @@ export class OperacionRepository {
         [id, canceladorSucursal, cancelador]
       );
     });
-    return this.findById(tenantId, id);
+    return this.findById(tenantId, id, alcance);
   }
 
   async registrarImpactoStock(tenantId: string, id: string, data: RegistrarImpactoStockData, alcance?: SucursalAlcance) {
@@ -702,7 +909,7 @@ export class OperacionRepository {
       }
 
       const { rows: operacionRows } = await client.query(
-        `SELECT o.id, o.cancelled_at, to2.nombre AS tipo_nombre, us.sucursal_id
+        `SELECT o.id, o.cancelled_at, o.es_presupuesto, to2.nombre AS tipo_nombre, us.sucursal_id
          FROM public.operacion o
          JOIN public.tipo_operacion to2 ON to2.id = o.tipo_id
          LEFT JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
@@ -712,9 +919,11 @@ export class OperacionRepository {
       );
       const operacion = operacionRows[0];
       if (!operacion) throw new BusinessError('Operación no encontrada');
+      if (operacion.es_presupuesto) throw new ConflictError('Primero convertí el presupuesto.');
       if (operacion.tipo_nombre === 'Compra') {
         if (operacion.cancelled_at) throw new ConflictError('No se puede recibir una compra cancelada.');
-        await this.registrarRecepcionCompra(client, tenantId, id, data, alcance);
+        const lineas = await this.registrarRecepcionCompra(client, tenantId, id, data, alcance);
+        if (lineas) await this.documentar(client, tenantId, id, alcance?.usuarioId, data.sucursal_id, 'RECEPCION', lineas);
         return;
       }
       if (alcance) exigirSucursal(alcance, operacion.sucursal_id as string, true);
@@ -752,36 +961,10 @@ export class OperacionRepository {
         }
       }
 
-      const cantidadesPorStock = new Map<string, number>();
-      for (const detalle of detalles) {
-        const stockId = detalle.producto_sucursal_id as string;
-        const cantidad = cantidadPorDetalle.get(detalle.id as string)!;
-        cantidadesPorStock.set(stockId, (cantidadesPorStock.get(stockId) ?? 0) + cantidad);
-      }
-      const idsStock = [...cantidadesPorStock.keys()].sort();
-      const { rows: stocks } = await client.query(
-        `SELECT ps.id, ps.cantidad_disponible, p.nombre AS producto_nombre
-         FROM public.producto_sucursal ps
-         JOIN public.producto p ON p.id = ps.producto_id
-         WHERE ps.id = ANY($1::uuid[])
-         ORDER BY ps.id
-         FOR UPDATE`,
-        [idsStock]
-      );
-      if (stocks.length !== idsStock.length) {
-        throw new BusinessError('No se encontró el stock de alguna línea de la operación.');
-      }
-      if (operacion.tipo_nombre === 'Venta') {
-        for (const stock of stocks) {
-          const cantidad = cantidadesPorStock.get(stock.id as string)!;
-          if (Number(stock.cantidad_disponible) < cantidad) {
-            throw new BusinessError(
-              `Stock insuficiente para registrar la salida de ${stock.producto_nombre}: hay ${stock.cantidad_disponible} y se solicitan ${cantidad}.`
-            );
-          }
-        }
-      }
-
+      const lineas = await this.moverStock(client, detalles.map((detalle) => ({
+        producto_sucursal_id: detalle.producto_sucursal_id,
+        cantidad: cantidadPorDetalle.get(detalle.id)!,
+      })), -1);
       for (const detalle of detalles) {
         const cantidad = cantidadPorDetalle.get(detalle.id as string)!;
         const resultado = await client.query(
@@ -797,23 +980,16 @@ export class OperacionRepository {
         }
       }
 
-      for (const stockId of idsStock) {
-        await client.query(
-          `UPDATE public.producto_sucursal
-           SET cantidad_disponible = cantidad_disponible + $1, updated_at = NOW()
-           WHERE id = $2`,
-          [-cantidadesPorStock.get(stockId)!, stockId]
-        );
-      }
+      await this.documentar(client, tenantId, id, alcance?.usuarioId, operacion.sucursal_id, 'ENTREGA', lineas);
       await this.marcarImpacto(client, id);
     });
-    return this.findById(tenantId, id);
+    return this.findById(tenantId, id, alcance);
   }
 
   async registrarPago(tenantId: string, id: string, data: RegistrarPagoData, alcance?: SucursalAlcance) {
     await withTransaction(async (client) => {
       const { rows: opRows } = await client.query(
-        `SELECT o.id, o.cancelled_at, o.estado_financiero, to2.nombre AS tipo_nombre,
+        `SELECT o.id, o.cancelled_at, o.es_presupuesto, o.estado_financiero, to2.nombre AS tipo_nombre,
                 us.sucursal_id,
                 COALESCE(c.total_ars, v.total_ars) AS total_ars
          FROM public.operacion o
@@ -828,6 +1004,7 @@ export class OperacionRepository {
       const operacion = opRows[0];
       if (!operacion) throw new BusinessError('Operación no encontrada');
       if (alcance && operacion.tipo_nombre !== 'Compra') exigirSucursal(alcance, operacion.sucursal_id as string, true);
+      if (operacion.es_presupuesto) throw new ConflictError('Primero convertí el presupuesto.');
       if (operacion.cancelled_at) throw new ConflictError('No se puede registrar un pago/cobro en una operación cancelada.');
       if (operacion.tipo_nombre !== 'Compra' && operacion.tipo_nombre !== 'Venta') {
         throw new BusinessError('Solo las compras y ventas admiten pagos/cobros asociados.');
@@ -866,6 +1043,9 @@ export class OperacionRepository {
         operacion.tipo_nombre === 'Compra' ? 'debito' : 'credito'
       );
 
+      await this.documentarPago(client, tenantId, id, alcance?.usuarioId, operacion.sucursal_id, pago.cuentas,
+        operacion.tipo_nombre === 'Compra' ? 'PAGO' : 'COBRO', data.fecha_efectiva, data.observacion, data.cuentas);
+
       const acumulado = redondearMonto(acumuladoAnterior + pago.total);
       const estadoFinanciero = calcularEstadoFinanciero(total, acumulado);
       await client.query(
@@ -875,7 +1055,7 @@ export class OperacionRepository {
         [id, estadoFinanciero]
       );
     });
-    return this.findById(tenantId, id);
+    return this.findById(tenantId, id, alcance);
   }
 
   async eliminarPago(tenantId: string, id: string, pagoId: string, alcance?: SucursalAlcance) {
@@ -896,9 +1076,10 @@ export class OperacionRepository {
   }
 
   private buildEstadoClause(estado: OperacionFiltros['estado']): string {
-    if (estado === 'canceladas') return 'AND o.cancelled_at IS NOT NULL';
-    if (estado === 'todas') return '';
-    return 'AND o.cancelled_at IS NULL';
+    if (estado === 'presupuestos') return 'AND o.es_presupuesto AND o.cancelled_at IS NULL';
+    if (estado === 'canceladas') return 'AND NOT o.es_presupuesto AND o.cancelled_at IS NOT NULL';
+    if (estado === 'todas') return 'AND NOT o.es_presupuesto';
+    return 'AND NOT o.es_presupuesto AND o.cancelled_at IS NULL';
   }
 
   /**
@@ -924,11 +1105,11 @@ export class OperacionRepository {
     const ids = [...new Set(cuentas.map((c) => c.cuenta_financiera_id))];
     const { rows } = await client.query(
       `SELECT id, porcentaje_extra FROM public.cuenta_financiera
-       WHERE id = ANY($1::uuid[]) AND tenant_id = $2`,
+       WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND activa`,
       [ids, tenantId]
     );
     if (rows.length !== ids.length) {
-      throw new BusinessError('Alguna de las cuentas financieras indicadas no existe');
+      throw new BusinessError('Alguna de las cuentas financieras indicadas no está habilitada');
     }
     const extraPorCuenta = new Map<string, number>(
       rows.map((r) => [r.id as string, r.porcentaje_extra !== null ? Number(r.porcentaje_extra) : 0])
@@ -953,11 +1134,11 @@ export class OperacionRepository {
     const { rows } = await client.query(
       `SELECT id, porcentaje_extra
        FROM public.cuenta_financiera
-       WHERE id = ANY($1::uuid[]) AND tenant_id = $2`,
+       WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND activa`,
       [ids, tenantId]
     );
     if (rows.length !== ids.length) {
-      throw new BusinessError('Alguna de las cuentas financieras indicadas no existe.');
+      throw new BusinessError('Alguna de las cuentas financieras indicadas no está habilitada.');
     }
     const extraPorCuenta = new Map<string, number>(
       rows.map((row) => [row.id as string, Number(row.porcentaje_extra ?? 0)])
@@ -989,7 +1170,7 @@ export class OperacionRepository {
     extraPorCuenta: Map<string, number>,
     modo: ModoReparto
   ): number {
-    if (data.tipo === 'Movimiento') {
+    if (data.tipo === 'Movimiento' || data.tipo === 'Ajuste') {
       // El monto del movimiento se deriva de las cuentas, no al revés.
       return cuentas.reduce((acc, c) => {
         const extra = extraPorCuenta.get(c.cuenta_financiera_id) ?? 0;
@@ -1121,13 +1302,15 @@ export class OperacionRepository {
       case 'Traslado': {
         const t = data.traslado!;
         await client.query(
-          `INSERT INTO public.traslado (operacion_id, sucursal_destino_id, traslado_id, costo_flete_ars)
-           VALUES ($1, $2, NULL, $3)`,
-          [operacionId, t.sucursal_destino_id, t.costo_flete_ars ?? null]
+          `INSERT INTO public.traslado (operacion_id, sucursal_destino_id, costo_flete_ars, flete_pendiente, pedido_reposicion_id, etapa)
+           VALUES ($1, $2, $3, $4, $5, 'PENDIENTE_DESPACHO')`,
+          [operacionId, t.sucursal_destino_id, t.costo_flete_ars ?? null,
+            reparto ? JSON.stringify(reparto.cuentas) : null, t.pedido_reposicion_id ?? null]
         );
         return;
       }
-      case 'Movimiento': {
+      case 'Movimiento':
+      case 'Ajuste': {
         const m = data.movimiento!;
         // El monto del movimiento es lo que efectivamente entra/sale de las cuentas.
         const montoArs = reparto ? reparto.total : m.monto_ars;
@@ -1319,28 +1502,11 @@ export class OperacionRepository {
     }
 
     if (pedidoId) {
-      if (lineasAplicadasAlPedido === 0) {
-        throw new BusinessError('La recepción debe incluir al menos un producto de ese pedido de reposición.');
-      }
-      await client.query(
-        `WITH totales AS (
-           SELECT prd.cantidad, COALESCE(SUM(cr.cantidad) FILTER (WHERE o.cancelled_at IS NULL), 0) AS cantidad_recibida
-           FROM public.pedido_reposicion_detalle prd
-           LEFT JOIN public.compra_recepcion cr ON cr.pedido_reposicion_id = prd.pedido_reposicion_id
-             AND cr.producto_sucursal_id = prd.producto_sucursal_id
-           LEFT JOIN public.operacion_detalle od ON od.id = cr.operacion_detalle_id
-           LEFT JOIN public.operacion o ON o.id = od.operacion_id
-           WHERE prd.pedido_reposicion_id = $1 GROUP BY prd.id, prd.cantidad
-         )
-         UPDATE public.pedido_reposicion
-         SET estado = (SELECT CASE WHEN bool_and(cantidad_recibida >= cantidad) THEN 'completado'
-                                  WHEN bool_or(cantidad_recibida > 0) THEN 'parcial' ELSE 'pendiente' END FROM totales),
-             updated_at = NOW()
-         WHERE id = $1`,
-        [pedidoId]
-      );
+      if (!lineasAplicadasAlPedido) throw new BusinessError('La recepción debe incluir al menos un producto de ese pedido de reposición.');
+      await this.actualizarEstadoPedido(client, pedidoId);
     }
     await this.marcarImpacto(client, id);
+    return detalles.map((detalle) => ({ nombre: detalle.nombre, cantidad: cantidades.get(detalle.id) }));
   }
 
   /**
@@ -1398,64 +1564,242 @@ export class OperacionRepository {
     }
   }
 
-  private async ajustarStockVenta(client: PoolClient, items: OperacionItemInput[]) {
+  private esCredito(data: OperacionCrearData) {
+    return data.tipo === 'Venta' || data.movimiento?.tipo === 'ingreso';
+  }
+
+  private async siguienteNumero(client: PoolClient, tenantId: string, serie: 'CP' | 'REM') {
+    const { rows: [fila] } = await client.query<{ numero: string }>(
+      'SELECT public.siguiente_numero_operacion($1, $2)::text AS numero', [tenantId, serie]
+    );
+    return `${serie}-${fila.numero.padStart(6, '0')}`;
+  }
+
+  private async documentar(
+    client: PoolClient, tenantId: string, id: string, actor: string | null | undefined,
+    sucursal: string | null | undefined,
+    clase: 'RECEPCION' | 'ENTREGA' | 'DESPACHO' | 'INGRESO_TRASLADO' | 'PAGO' | 'COBRO' | 'AJUSTE_STOCK',
+    lineas: object[], fecha?: string
+  ) {
+    const numero = await this.siguienteNumero(client, tenantId, clase === 'PAGO' || clase === 'COBRO' ? 'CP' : 'REM');
+    await client.query(
+      `INSERT INTO public.operacion_documento(operacion_id, usuario_id, sucursal_id, numero, clase, fecha, lineas)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, NOW()), $7)`,
+      [id, actor ?? null, sucursal ?? null, numero, clase, fecha ?? null, JSON.stringify(lineas)]
+    );
+  }
+
+  private async documentarPago(
+    client: PoolClient, tenantId: string, id: string, actor: string | null | undefined,
+    sucursal: string | null | undefined, cuentas: CuentaRepartoResuelta[],
+    clase: 'PAGO' | 'COBRO', fecha?: string, observacion?: string | null,
+    datos?: RegistrarPagoData['cuentas']
+  ) {
+    const { rows } = await client.query<{ id: string; nombre: string }>(
+      'SELECT id, nombre FROM public.cuenta_financiera WHERE tenant_id = $1 AND id = ANY($2::uuid[])',
+      [tenantId, cuentas.map((cuenta) => cuenta.cuenta_financiera_id)]
+    );
+    const nombres = new Map(rows.map(({ id, nombre }) => [id, nombre]));
+    await this.documentar(client, tenantId, id, actor, sucursal, clase, cuentas.map((cuenta, indice) => ({
+      nombre: nombres.get(cuenta.cuenta_financiera_id),
+      monto: cuenta.monto_ars,
+      motivo: datos?.[indice]?.observacion ?? observacion,
+      fecha: datos?.[indice]?.fecha_efectiva ?? fecha,
+    })), fecha ?? datos?.[0]?.fecha_efectiva);
+  }
+
+  private async actualizarCostoCompra(client: PoolClient, tenantId: string, items: OperacionItemInput[]) {
+    const costos = new Map<string, { moneda: 'ARS' | 'USD'; valor: number }>();
     for (const item of items) {
-      const { rows } = await client.query(
-        'SELECT cantidad_disponible, producto_id FROM public.producto_sucursal WHERE id = $1 FOR UPDATE',
-        [item.producto_sucursal_id]
-      );
-      if (!rows[0]) {
-        throw new BusinessError(`El producto en stock ${item.producto_sucursal_id} no existe`);
+      const moneda = item.costo_unit_ars == null ? 'USD' : 'ARS';
+      const valor = moneda === 'ARS' ? item.costo_unit_ars : item.costo_unit_usd;
+      if (valor == null) continue;
+      if (!Number.isFinite(valor) || valor < 0) throw new BusinessError('El costo de reposición debe ser un número mayor o igual a cero.');
+      const previo = costos.get(item.producto_id!);
+      if (previo && (previo.valor !== valor || previo.moneda !== moneda)) {
+        throw new BusinessError('Un producto debe tener el mismo costo unitario en toda la compra.');
       }
-      // La venta se registra aunque no haya stock suficiente: el disponible
-      // puede quedar negativo y se corrige con una compra o un ajuste manual.
-      // El formulario avisa antes de registrar, pero no lo impide.
+      costos.set(item.producto_id!, { moneda, valor });
+    }
+    for (const [productoId, { moneda, valor }] of [...costos].sort(([a], [b]) => a.localeCompare(b))) {
       await client.query(
-        'UPDATE public.producto_sucursal SET cantidad_disponible = cantidad_disponible - $1 WHERE id = $2',
-        [item.cantidad, item.producto_sucursal_id]
+        `UPDATE public.producto
+         SET moneda_costo_reposicion_base = $3, costo_reposicion_base = $4,
+             costo_reposicion_base_usd = $5, updated_at = NOW()
+         WHERE id = $1 AND tenant_id = $2
+           AND (moneda_costo_reposicion_base, costo_reposicion_base, costo_reposicion_base_usd)
+               IS DISTINCT FROM ($3::text, $4::numeric, $5::numeric)`,
+        [productoId, tenantId, moneda, moneda === 'ARS' ? valor : null, moneda === 'USD' ? valor : null]
       );
     }
   }
 
-  private async ajustarStockTraslado(client: PoolClient, items: OperacionItemInput[], sucursalDestinoId: string) {
+  private async validarProductosSucursal(client: PoolClient, tenantId: string, sucursalId: string, items: OperacionItemInput[]) {
+    const ids = [...new Set(items.map((item) => item.producto_sucursal_id))];
+    const { rows } = await client.query(
+      `SELECT ps.id FROM public.producto_sucursal ps JOIN public.producto p ON p.id = ps.producto_id
+       WHERE ps.id = ANY($1::uuid[]) AND ps.sucursal_id = $2 AND p.tenant_id = $3
+         AND ps.deleted_at IS NULL AND ps.habilitado`,
+      [ids, sucursalId, tenantId]
+    );
+    if (rows.length !== ids.length) throw new BusinessError('Los productos deben estar habilitados en la sucursal seleccionada.');
+  }
+
+  private async moverStock(client: PoolClient, items: OperacionItemInput[], signo: 1 | -1) {
+    const cantidades = new Map<string, number>();
     for (const item of items) {
-      const { rows } = await client.query(
-        'SELECT cantidad_disponible, producto_id FROM public.producto_sucursal WHERE id = $1 FOR UPDATE',
-        [item.producto_sucursal_id]
-      );
-      if (!rows[0]) {
-        throw new BusinessError(`El producto en stock ${item.producto_sucursal_id} no existe`);
-      }
-      if (rows[0].cantidad_disponible < item.cantidad) {
-        const { rows: prodRows } = await client.query(
-          'SELECT nombre FROM public.producto WHERE id = $1',
-          [rows[0].producto_id]
+      const stockId = item.producto_sucursal_id!;
+      cantidades.set(stockId, (cantidades.get(stockId) ?? 0) + item.cantidad);
+    }
+    if (!cantidades.size) return [];
+    const { rows: stocks } = await client.query(
+      `SELECT ps.id, ps.cantidad_disponible, p.nombre AS producto_nombre
+       FROM public.producto_sucursal ps JOIN public.producto p ON p.id = ps.producto_id
+       WHERE ps.id = ANY($1::uuid[]) AND ps.deleted_at IS NULL AND ps.habilitado
+       ORDER BY ps.id FOR UPDATE OF ps`,
+      [[...cantidades.keys()]]
+    );
+    if (stocks.length !== cantidades.size) throw new ConflictError('Alguno de los productos dejó de estar disponible en la sucursal.');
+    for (const stock of stocks) {
+      const cantidad = cantidades.get(stock.id)!;
+      if (signo < 0 && Number(stock.cantidad_disponible) < cantidad) {
+        throw new CatalogoError(
+          `Stock insuficiente para ${stock.producto_nombre}: hay ${stock.cantidad_disponible} y se solicitan ${cantidad}.`,
+          'STOCK_INSUFICIENTE', 409
         );
-        const nombre = prodRows[0]?.nombre ?? rows[0].producto_id;
-        throw new BusinessError(
-          `Stock insuficiente para trasladar ${nombre}: hay ${rows[0].cantidad_disponible} y se piden ${item.cantidad}.`
-        );
       }
-
-      const { rows: destRows } = await client.query(
-        'SELECT id FROM public.producto_sucursal WHERE producto_id = $1 AND sucursal_id = $2 FOR UPDATE',
-        [rows[0].producto_id, sucursalDestinoId]
-      );
-      if (!destRows[0]) {
-        const { rows: prodRows } = await client.query('SELECT nombre FROM public.producto WHERE id = $1', [rows[0].producto_id]);
-        const nombre = prodRows[0]?.nombre ?? rows[0].producto_id;
-        throw new BusinessError(`El producto ${nombre} no está habilitado en la sucursal destino`);
-      }
-
+    }
+    for (const stock of stocks) {
       await client.query(
-        'UPDATE public.producto_sucursal SET cantidad_disponible = cantidad_disponible - $1 WHERE id = $2',
-        [item.cantidad, item.producto_sucursal_id]
-      );
-      await client.query(
-        'UPDATE public.producto_sucursal SET cantidad_disponible = cantidad_disponible + $1 WHERE id = $2',
-        [item.cantidad, destRows[0].id]
+        `UPDATE public.producto_sucursal SET cantidad_disponible = cantidad_disponible + $1, updated_at = NOW()
+         WHERE id = $2`,
+        [signo * cantidades.get(stock.id)!, stock.id]
       );
     }
+    return stocks.map((stock) => ({ nombre: stock.producto_nombre as string, cantidad: signo * cantidades.get(stock.id)! }));
+  }
+
+  async destinosTraslado(tenantId: string) {
+    const { rows } = await pool.query(
+      'SELECT id, nombre FROM public.sucursal WHERE tenant_id = $1 AND activo ORDER BY nombre',
+      [tenantId]
+    );
+    return rows;
+  }
+
+  private async validarDestinoTraslado(client: PoolClient, tenantId: string, data: OperacionCrearData) {
+    const destino = data.traslado!.sucursal_destino_id;
+    const { rows } = await client.query(
+      'SELECT id FROM public.sucursal WHERE tenant_id = $1 AND id = $2 AND activo', [tenantId, destino]
+    );
+    if (!rows.length || destino === data.sucursal_id) throw new BusinessError('Elegí una sucursal destino válida.');
+    await this.itemsDestinoTraslado(client, destino, data.items ?? []);
+    const pedidoId = data.traslado?.pedido_reposicion_id;
+    if (pedidoId) {
+      const { rows: lineas } = await client.query(
+        `SELECT 1
+         FROM public.pedido_reposicion pr
+         JOIN public.pedido_reposicion_detalle prd ON prd.pedido_reposicion_id = pr.id
+         JOIN public.producto_sucursal ps ON ps.id = prd.producto_sucursal_id
+         JOIN public.producto_sucursal origen ON origen.producto_id = ps.producto_id
+         WHERE pr.id = $1 AND pr.tenant_id = $2 AND pr.sucursal_id = $3
+           AND pr.estado IN ('pendiente', 'parcial') AND origen.id = ANY($4::uuid[])
+         LIMIT 1`,
+        [pedidoId, tenantId, destino, data.items?.map((item) => item.producto_sucursal_id)]
+      );
+      if (!lineas.length) throw new BusinessError('El traslado debe incluir productos de un pedido abierto en el destino.');
+    }
+    if (Number(data.traslado?.costo_flete_ars ?? 0) > 0 && !data.cuentas?.length) {
+      throw new BusinessError('Elegí al menos una cuenta para el flete.');
+    }
+  }
+
+  private async itemsDestinoTraslado(client: PoolClient, destino: string, items: OperacionItemInput[]) {
+    const { rows } = await client.query<{ origen_id: string; destino_id: string }>(
+      `SELECT origen.id AS origen_id, destino.id AS destino_id
+       FROM public.producto_sucursal origen JOIN public.producto_sucursal destino ON destino.producto_id = origen.producto_id
+       WHERE origen.id = ANY($1::uuid[]) AND destino.sucursal_id = $2 AND destino.deleted_at IS NULL AND destino.habilitado`,
+      [items.map((item) => item.producto_sucursal_id), destino]
+    );
+    const destinos = new Map(rows.map((fila) => [fila.origen_id, fila.destino_id]));
+    return items.map((item) => {
+      const stockId = destinos.get(item.producto_sucursal_id!);
+      if (!stockId) throw new BusinessError('Los productos del traslado deben estar habilitados en destino.');
+      return { ...item, producto_sucursal_id: stockId };
+    });
+  }
+
+  async confirmarTraslado(tenantId: string, id: string, alcance: SucursalAlcance, accion: 'despachar' | 'recibir') {
+    await withTransaction(async (client) => {
+      const { rows: [traslado] } = await client.query(
+        `SELECT t.*, us.sucursal_id, o.cancelled_at
+         FROM public.operacion o JOIN public.traslado t ON t.operacion_id = o.id
+         JOIN public.usuario_sucursal us ON us.id = o.usuario_sucursal_id
+         WHERE o.tenant_id = $1 AND o.id = $2 FOR UPDATE OF o, t`,
+        [tenantId, id]
+      );
+      if (!traslado) throw new CatalogoError('Traslado no disponible.', 'RECURSO_NO_DISPONIBLE', 404);
+      const despacho = accion === 'despachar';
+      const sucursal = despacho ? traslado.sucursal_id : traslado.sucursal_destino_id;
+      exigirSucursal(alcance, sucursal, true);
+      if (traslado.cancelled_at) throw new ConflictError('El traslado está cancelado.');
+      if (despacho && traslado.etapa !== 'PENDIENTE_DESPACHO') return;
+      if (!despacho && traslado.etapa === 'RECIBIDO') return;
+      if (!despacho && traslado.etapa !== 'EN_TRANSITO') throw new ConflictError('Primero hay que despachar el traslado.');
+      if (traslado.pedido_reposicion_id) {
+        await client.query('SELECT id FROM public.pedido_reposicion WHERE id = $1 FOR UPDATE', [traslado.pedido_reposicion_id]);
+      }
+      const { rows: items } = await client.query<OperacionItemInput>(
+        'SELECT producto_sucursal_id, cantidad FROM public.operacion_detalle WHERE operacion_id = $1', [id]
+      );
+      const destinoItems = await this.itemsDestinoTraslado(client, traslado.sucursal_destino_id, items);
+      const lineas = await this.moverStock(client, despacho ? items : destinoItems, despacho ? -1 : 1);
+      const cuentas: CuentaRepartoResuelta[] = traslado.flete_pendiente ?? [];
+      if (despacho && cuentas.length) {
+        await this.ajustarSaldos(client, cuentas, 'debito');
+        await this.insertCuentas(client, id, cuentas, undefined, 'Flete');
+        await this.documentarPago(client, tenantId, id, alcance.usuarioId, sucursal, cuentas, 'PAGO', undefined, 'Flete');
+      }
+      await this.documentar(client, tenantId, id, alcance.usuarioId, sucursal, despacho ? 'DESPACHO' : 'INGRESO_TRASLADO', lineas);
+      await client.query(
+        'UPDATE public.traslado SET etapa = $2, flete_pendiente = NULL WHERE operacion_id = $1',
+        [id, despacho ? 'EN_TRANSITO' : 'RECIBIDO']
+      );
+      await this.marcarImpacto(client, id);
+      if (!despacho && traslado.pedido_reposicion_id) {
+        await this.actualizarEstadoPedido(client, traslado.pedido_reposicion_id);
+      }
+    });
+    return this.findById(tenantId, id, alcance);
+  }
+
+  private async actualizarEstadoPedido(client: PoolClient, pedidoId: string) {
+    await client.query(
+      `WITH totales AS (
+         SELECT prd.cantidad,
+           COALESCE((
+             SELECT SUM(cr.cantidad) FROM public.compra_recepcion cr
+             JOIN public.operacion_detalle od ON od.id = cr.operacion_detalle_id
+             JOIN public.operacion o ON o.id = od.operacion_id AND o.cancelled_at IS NULL
+             WHERE cr.pedido_reposicion_id = $1 AND cr.producto_sucursal_id = prd.producto_sucursal_id
+           ), 0) + COALESCE((
+             SELECT SUM(od.cantidad) FROM public.traslado t
+             JOIN public.operacion_detalle od ON od.operacion_id = t.operacion_id
+             JOIN public.producto_sucursal origen ON origen.id = od.producto_sucursal_id
+             WHERE t.pedido_reposicion_id = $1 AND t.etapa = 'RECIBIDO'
+               AND origen.producto_id = destino.producto_id
+           ), 0) AS cantidad_recibida
+         FROM public.pedido_reposicion_detalle prd
+         JOIN public.producto_sucursal destino ON destino.id = prd.producto_sucursal_id
+         WHERE prd.pedido_reposicion_id = $1
+       )
+       UPDATE public.pedido_reposicion
+       SET estado = (SELECT CASE WHEN bool_and(cantidad_recibida >= cantidad) THEN 'completado'
+                               WHEN bool_or(cantidad_recibida > 0) THEN 'parcial' ELSE 'pendiente' END FROM totales),
+           updated_at = NOW()
+       WHERE id = $1 AND estado <> 'cancelado'`,
+      [pedidoId]
+    );
   }
 
   private async ajustarSaldos(
@@ -1463,13 +1807,26 @@ export class OperacionRepository {
     cuentas: Array<Pick<CuentaRepartoResuelta, 'cuenta_financiera_id' | 'monto_ars'>>,
     direccion: 'debito' | 'credito'
   ) {
-    const signo = direccion === 'debito' ? -1 : 1;
+    const montos = new Map<string, number>();
     for (const cuenta of cuentas) {
-      await client.query('SELECT id FROM public.cuenta_financiera WHERE id = $1 FOR UPDATE', [cuenta.cuenta_financiera_id]);
-      await client.query(
-        'UPDATE public.cuenta_financiera SET saldo_actual = saldo_actual + $1 WHERE id = $2',
-        [signo * cuenta.monto_ars, cuenta.cuenta_financiera_id]
+      const id = cuenta.cuenta_financiera_id;
+      montos.set(id, redondearMonto((montos.get(id) ?? 0) + cuenta.monto_ars));
+    }
+    for (const [id, monto] of [...montos].sort(([a], [b]) => a.localeCompare(b))) {
+      const delta = direccion === 'debito' ? -monto : monto;
+      const { rows } = await client.query(
+        `UPDATE public.cuenta_financiera
+         SET saldo_actual = saldo_actual + $1, updated_at = NOW()
+         WHERE id = $2 AND activa AND ($1::numeric >= 0 OR saldo_actual + $1 >= 0)
+         RETURNING id`,
+        [delta, id]
       );
+      if (!rows.length) {
+        const cuenta = await client.query('SELECT nombre, activa FROM public.cuenta_financiera WHERE id = $1', [id]);
+        const nombre = cuenta.rows[0]?.nombre;
+        if (!cuenta.rows[0]?.activa) throw new CatalogoError('La cuenta financiera dejó de estar habilitada.', 'CUENTA_INACTIVA', 409);
+        throw new CatalogoError(`Saldo insuficiente en la cuenta ${nombre}.`, 'SALDO_INSUFICIENTE', 409);
+      }
     }
   }
 }

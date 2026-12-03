@@ -82,8 +82,10 @@ describe('OperacionRepository.registrarImpactoStock', () => {
           producto_nombre: 'Cámara',
         }] })
         .mockResolvedValueOnce({ rows: [{ id: 'stock-1', cantidad_disponible: 8, producto_nombre: 'Cámara' }] })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-        .mockResolvedValueOnce({ rows: [] }),
+        .mockResolvedValueOnce({ rows: [] }) // Stock update
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }) // Line update
+        .mockResolvedValueOnce({ rows: [{ numero: '1' }] })
+        .mockResolvedValue({ rows: [] }),
     } as any;
     vi.mocked(withTransaction).mockImplementation((callback) => callback(client));
 
@@ -93,6 +95,9 @@ describe('OperacionRepository.registrarImpactoStock', () => {
     await expect(repo.registrarImpactoStock('tenant-1', 'op-1', {
       items: [{ operacion_detalle_id: 'detalle-1', cantidad: 3 }],
     })).resolves.toMatchObject({ id: 'op-1', estado_stock: 'PARCIAL' });
+
+    expect(client.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO public.operacion_documento'),
+      expect.arrayContaining(['op-1', 'REM-000001', 'ENTREGA']));
 
     expect(client.query).toHaveBeenCalledWith(
       expect.stringContaining('SET cantidad_impactada_stock = cantidad_impactada_stock + $1'),
@@ -163,11 +168,39 @@ describe('OperacionRepository.crear', () => {
     })).resolves.toEqual({ id: 'op-1' });
 
     expect(client.query).toHaveBeenCalledWith(
-      expect.stringContaining('INSERT INTO public.operacion ('),
-      ['tenant-1', null, 'tipo-compra-1', null, 'PENDIENTE', 'usuario-1']
+      expect.stringMatching(/INSERT INTO public\.operacion\s*\(/),
+      ['tenant-1', null, 'tipo-compra-1', null, 'PENDIENTE', 'usuario-1', false, null]
     );
     const detalle = client.query.mock.calls.find(([sql]) => sql.includes('INSERT INTO public.operacion_detalle'))!;
     expect(detalle[1]).toMatchObject({ 0: 'op-1', 2: 5, 3: 0, 12: 'producto-1' });
     expect(client.query.mock.calls.some(([sql]) => sql.includes('UPDATE public.producto_sucursal'))).toBe(false);
+  });
+});
+
+describe('OperacionRepository.confirmarTraslado', () => {
+  it('valida la sucursal de destino aun si la recepción ya estaba confirmada', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [{ etapa: 'RECIBIDO', sucursal_id: 'sucursal-1', sucursal_destino_id: 'sucursal-2' }],
+    });
+    vi.mocked(withTransaction).mockImplementation((callback) => callback({ query } as never));
+
+    await expect(new OperacionRepository().confirmarTraslado('tenant-1', 'op-1', alcanceCompra, 'recibir'))
+      .rejects.toMatchObject({ status: 403, code: 'SUCURSAL_FUERA_DE_ALCANCE' });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('OperacionRepository.modificar', () => {
+  it('devuelve la operación consolidada al reintentar la conversión', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [{ tipo_nombre: 'Compra', es_presupuesto: true, operacion_convertida_id: 'compra-1' }],
+    });
+    vi.mocked(withTransaction).mockImplementation((callback) => callback({ query } as never));
+    const repo = new OperacionRepository();
+    vi.spyOn(repo, 'findById').mockResolvedValue({ id: 'compra-1' } as never);
+
+    await expect(repo.modificar('tenant-1', 'auth-1', 'pre-1', { tipo: 'Compra', revision: 1 }, alcanceCompra, true))
+      .resolves.toMatchObject({ id: 'compra-1' });
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('FOR UPDATE OF o'), ['tenant-1', 'pre-1']);
   });
 });

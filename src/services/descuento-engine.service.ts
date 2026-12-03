@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { CotizacionRepository } from '../repositories/cotizacion.repository';
 import { withTransaction } from '../utils/db-transaction';
 import {
@@ -77,9 +78,10 @@ export class DescuentoEngineService {
     sucursalId: string,
     clienteId: string | null | undefined,
     items: EvaluarItemInput[],
-    cotizacionVersion?: string
+    cotizacionVersion?: string,
+    opciones?: { consumidorFinal?: boolean; client?: PoolClient }
   ): Promise<EvaluacionOperacionResultado> {
-    return withTransaction(async (client) => {
+    const evaluar = async (client: PoolClient): Promise<EvaluacionOperacionResultado> => {
     if (!sucursalId) throw new BusinessError('La sucursal es obligatoria.');
 
     const contexto = await new CotizacionRepository().obtenerPorSucursal(tenantId, sucursalId, client);
@@ -252,7 +254,7 @@ export class DescuentoEngineService {
 
       // Nivel 2: Descuento de Categoría / Subcategoría general
       let descuentoCategoria: number | null = null;
-      if (prod.tipo_id || prod.subtipo_id) {
+      if (!opciones?.consumidorFinal && (prod.tipo_id || prod.subtipo_id)) {
         // Excepciones de sucursal
         const { rows: excRows } = await client.query(
           `SELECT tipo_id, subtipo_id, porcentaje
@@ -300,9 +302,9 @@ export class DescuentoEngineService {
       // Calcular cascada completa
       const resultadoCascada = calcularCascada({
         precioBase,
-        descuentoSucursal,
+        descuentoSucursal: opciones?.consumidorFinal ? 0 : descuentoSucursal,
         descuentoCategoria,
-        descuentoProducto,
+        descuentoProducto: opciones?.consumidorFinal ? null : descuentoProducto,
         descuentoRegionCliente,
         descuentoCategoriaCliente,
         descuentoProductoCliente,
@@ -408,6 +410,7 @@ export class DescuentoEngineService {
       resumen,
       contexto_monetario: contexto,
     };
-    });
+    };
+    return opciones?.client ? evaluar(opciones.client) : withTransaction(evaluar);
   }
 }

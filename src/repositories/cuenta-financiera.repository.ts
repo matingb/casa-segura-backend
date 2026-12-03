@@ -82,6 +82,7 @@ export class CuentaFinancieraRepository {
 
   async update(tenantId: string, id: string, data: {
     nombre?: string;
+    activa?: boolean;
     saldo_inicial?: number;
     porcentaje_extra?: number;
   }) {
@@ -91,6 +92,7 @@ export class CuentaFinancieraRepository {
         nombre           = COALESCE($3, nombre),
         saldo_inicial    = COALESCE($4, saldo_inicial),
         porcentaje_extra = COALESCE($5, porcentaje_extra),
+        activa           = COALESCE($6, activa),
         updated_at       = NOW()
       WHERE tenant_id = $1 AND id = $2
       RETURNING *
@@ -101,6 +103,7 @@ export class CuentaFinancieraRepository {
       data.nombre ?? null,
       data.saldo_inicial ?? null,
       data.porcentaje_extra ?? null,
+      data.activa ?? null,
     ]);
     return rows[0] ?? null;
   }
@@ -119,7 +122,7 @@ export class CuentaFinancieraRepository {
         to2.nombre AS tipo_nombre,
         CASE
           WHEN to2.nombre = 'Venta' THEN 'ingreso'
-          WHEN to2.nombre = 'Movimiento' THEN m.tipo
+          WHEN to2.nombre IN ('Movimiento', 'Ajuste') THEN m.tipo
           ELSE 'egreso'
         END AS movimiento_tipo,
         u.nombre   AS usuario_nombre,
@@ -131,7 +134,7 @@ export class CuentaFinancieraRepository {
             'Compra a ' || COALESCE(prov.nombre, 'proveedor') || COALESCE(' - ' || NULLIF(oc.observacion, ''), '')
           WHEN to2.nombre = 'Traslado' THEN 
             'Traslado a ' || COALESCE(s_dest.nombre, 'sucursal')
-          WHEN to2.nombre = 'Movimiento' THEN 
+          WHEN to2.nombre IN ('Movimiento', 'Ajuste') THEN
             COALESCE(m.descripcion, 'Movimiento manual')
           ELSE 
             to2.nombre

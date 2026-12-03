@@ -19,7 +19,8 @@ export interface OperacionesQuery {
   sortDir?: string;
   filtro_sucursal?: string;
   filtro_usuario?: string;
-  filtro_estado?: 'activas' | 'canceladas' | 'todas';
+  filtro_estado?: 'activas' | 'canceladas' | 'todas' | 'presupuestos';
+  filtro_numero?: string;
   filtro_estado_financiero?: string;
   filtro_estado_stock?: string;
 }
@@ -30,10 +31,13 @@ export interface ValoresUnicosQuery {
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-const TIPOS_VALIDOS = ['compra', 'venta', 'traslado', 'movimiento'];
+const TIPOS_VALIDOS = ['compra', 'venta', 'traslado', 'movimiento', 'ajuste'];
 
 export interface OperacionCrearBody {
   tipo?: string;
+  es_presupuesto?: boolean;
+  revision?: number;
+  operacion_relacionada_id?: string;
   sucursal_id?: string;
   fecha?: string;
   registrar_finanzas_ahora?: boolean;
@@ -126,9 +130,9 @@ export class OperacionController {
       const tenantId = alcance.tenantId;
       const {
         limit, offset, sucursalId, tipoId, page, sortBy, sortDir,
-        filtro_sucursal, filtro_usuario, filtro_estado, filtro_estado_financiero, filtro_estado_stock,
+        filtro_sucursal, filtro_usuario, filtro_estado, filtro_estado_financiero, filtro_estado_stock, filtro_numero,
       } = req.query;
-      const estado = filtro_estado === 'activas' || filtro_estado === 'canceladas' || filtro_estado === 'todas'
+      const estado = filtro_estado === 'activas' || filtro_estado === 'canceladas' || filtro_estado === 'todas' || filtro_estado === 'presupuestos'
         ? filtro_estado
         : undefined;
 
@@ -140,6 +144,7 @@ export class OperacionController {
         const parsedOffset = (parsedPage - 1) * normalizedLimit;
         const filtros: OperacionFiltros = {
           sucursal: filtro_sucursal,
+          ...(typeof filtro_numero === 'string' && filtro_numero.trim() ? { numero: filtro_numero.trim() } : {}),
           usuario: filtro_usuario,
           estadoFinanciero: filtro_estado_financiero as OperacionFiltros['estadoFinanciero'],
           estadoStock: filtro_estado_stock as OperacionFiltros['estadoStock'],
@@ -290,7 +295,7 @@ export class OperacionController {
           res.status(400).json(errorResponse('La fecha efectiva no es válida.'));
           return;
         }
-        if (!cuenta.cuenta_financiera_id || !(Number(cuenta.monto_ars) > 0)) {
+        if (!cuenta.cuenta_financiera_id || !Number.isFinite(Number(cuenta.monto_ars)) || !(Number(cuenta.monto_ars) > 0)) {
           res.status(400).json(errorResponse('Cada pago/cobro requiere una cuenta financiera y un monto mayor a cero.'));
           return;
         }
@@ -401,15 +406,60 @@ export class OperacionController {
     }
   };
 
-  create = async (req: TypedRequestBody<OperacionCrearBody>, res: Response): Promise<void> => {
+  destinosTraslado = async (req: TypedRequestQuery<unknown>, res: Response): Promise<void> => {
+    res.status(200).json(successResponse(await service.destinosTraslado(req.alcance!)));
+  };
+
+  confirmarTraslado = async (req: TypedRequestParams<{ id: string; accion: string }>, res: Response): Promise<void> => {
+    const { id, accion } = req.params;
+    if (!UUID.test(id) || (accion !== 'despachar' && accion !== 'recibir')) {
+      res.status(400).json(errorResponse('Acción de traslado inválida.'));
+      return;
+    }
+    try {
+      res.status(200).json(successResponse(await service.confirmarTraslado(id, req.alcance!, accion)));
+    } catch (error) {
+      if (error instanceof CatalogoError) {
+        res.status(error.status).json({ ...errorResponse(error.message), code: error.code });
+        return;
+      }
+      if (error instanceof ConflictError || error instanceof BusinessError) {
+        res.status(error instanceof ConflictError ? 409 : 400).json(errorResponse(error.message));
+        return;
+      }
+      throw error;
+    }
+  };
+
+  create = async (req: TypedRequestBody<OperacionCrearBody, { id?: string }>, res: Response): Promise<void> => {
     try {
       const authId = req.user!.id;
       const alcance = req.alcance!;
       const tenantId = alcance.tenantId;
-      const body = req.body;
+      const id = req.params?.id;
+      const convertir = Boolean(id && req.method === 'POST');
+      const body = { ...req.body };
+      if (id && (!UUID.test(id) || !Number.isInteger(body.revision))) {
+        res.status(400).json(errorResponse('La operación y su revisión son obligatorias.'));
+        return;
+      }
+      if (body.operacion_relacionada_id !== undefined && (typeof body.operacion_relacionada_id !== 'string' || !UUID.test(body.operacion_relacionada_id))) {
+        throw new BusinessError('El traslado relacionado no es válido.');
+      }
+      if (body.es_presupuesto && body.tipo !== 'compra' && body.tipo !== 'venta') {
+        res.status(400).json(errorResponse('Solo se pueden presupuestar compras y ventas.'));
+        return;
+      }
+      if ((body.es_presupuesto && !convertir) || (id && !convertir && body.tipo !== 'traslado')) {
+        body.recepciones = undefined;
+        body.cuentas = [];
+        body.registrar_finanzas_ahora = false;
+        body.impactar_stock_ahora = false;
+        body.items = body.items?.map((item) => ({ ...item, cantidad_impactada_stock: 0 }));
+      }
 
       if (!body.tipo || !TIPOS_VALIDOS.includes(body.tipo)) {
-        res.status(400).json(errorResponse('El campo "tipo" es requerido y debe ser compra, venta, traslado o movimiento'));
+        res.status(400).json(errorResponse('El campo "tipo" es requerido y debe ser compra, venta, traslado, movimiento o ajuste'));
         return;
       }
       const esCompra = body.tipo === 'compra';
@@ -426,7 +476,7 @@ export class OperacionController {
         exigirSucursal(alcance, body.sucursal_id, true);
       }
 
-      if (body.tipo === 'compra' || body.tipo === 'venta' || body.tipo === 'traslado') {
+      if (body.tipo === 'compra' || body.tipo === 'venta' || body.tipo === 'traslado' || body.items?.length) {
         if (!body.items || body.items.length === 0) {
           res.status(400).json(errorResponse('El campo "items" es requerido y no puede estar vacío'));
           return;
@@ -452,6 +502,9 @@ export class OperacionController {
       }
 
       validarRecepcionesIniciales(body);
+      if ((body.tipo === 'ajuste' || body.tipo === 'movimiento') && body.movimiento) {
+        body.movimiento.monto_ars = 0;
+      }
 
       if (body.tipo === 'traslado') {
         if (!body.traslado?.sucursal_destino_id) {
@@ -462,16 +515,34 @@ export class OperacionController {
           res.status(400).json(errorResponse('La sucursal destino no puede ser igual a la sucursal de origen'));
           return;
         }
-        exigirSucursal(alcance, body.traslado.sucursal_destino_id, true);
+        const pedidoId = body.traslado.pedido_reposicion_id;
+        const flete = Number(body.traslado.costo_flete_ars ?? 0);
+        if (!Number.isFinite(flete) || flete < 0 || (flete === 0 && body.cuentas?.length)) {
+          throw new BusinessError('El importe y las cuentas del flete no son válidos.');
+        }
+        if (pedidoId !== undefined && (typeof pedidoId !== 'string' || !UUID.test(pedidoId))) {
+          throw new BusinessError('El pedido de reposición no es válido.');
+        }
       }
 
-      if (body.tipo === 'movimiento') {
+      if (body.tipo === 'movimiento' || body.tipo === 'ajuste') {
         if (body.movimiento?.tipo !== 'ingreso' && body.movimiento?.tipo !== 'egreso') {
           res.status(400).json(errorResponse('El campo "movimiento.tipo" debe ser "ingreso" o "egreso"'));
           return;
         }
-        // El monto del movimiento se deriva de las cuentas, no se recibe suelto.
-        if (!body.cuentas || body.cuentas.length === 0) {
+        const tieneStock = Boolean(body.items?.length);
+        const tieneCuentas = Boolean(body.cuentas?.length);
+        if (body.tipo === 'ajuste') {
+          const motivo = body.movimiento.descripcion;
+          if (typeof motivo !== 'string' || !motivo.trim() || tieneStock === tieneCuentas) {
+            throw new BusinessError('Ingresá un motivo y elegí ajustar stock o dinero.');
+          }
+          body.movimiento.descripcion = motivo.trim();
+        }
+        if (body.tipo === 'movimiento' && tieneStock && body.movimiento.tipo !== 'egreso') {
+          throw new BusinessError('Para un ingreso de stock, registrá un ajuste.');
+        }
+        if (!tieneStock && !tieneCuentas) {
           res.status(400).json(errorResponse('El campo "cuentas" es requerido para movimientos'));
           return;
         }
@@ -512,7 +583,7 @@ export class OperacionController {
         return;
       }
       // Los movimientos siempre reparten por monto: el total surge de las cuentas.
-      const modoReparto = body.tipo === 'movimiento' ? 'monto' : body.modo_reparto ?? 'monto';
+      const modoReparto = body.tipo === 'movimiento' || body.tipo === 'ajuste' ? 'monto' : body.modo_reparto ?? 'monto';
       for (const cuenta of body.cuentas ?? []) {
         if (!cuenta.cuenta_financiera_id) {
           res.status(400).json(errorResponse('Cada cuenta requiere "cuenta_financiera_id"'));
@@ -520,21 +591,24 @@ export class OperacionController {
         }
         if (modoReparto === 'porcentaje') {
           const porcentaje = Number(cuenta.porcentaje_venta ?? 0);
-          if (!(porcentaje > 0)) {
+          if (!Number.isFinite(porcentaje) || !(porcentaje > 0)) {
             res.status(400).json(errorResponse('En el reparto por porcentaje, cada cuenta requiere "porcentaje_venta" mayor a 0'));
             return;
           }
         } else {
           const monto = Number(cuenta.monto_ars ?? 0);
-          if (!(monto > 0)) {
+          if (!Number.isFinite(monto) || !(monto > 0)) {
             res.status(400).json(errorResponse('En el reparto por monto, cada cuenta requiere "monto_ars" mayor a 0'));
             return;
           }
         }
       }
 
-      const data = await service.crear(tenantId, authId, { ...body, modo_reparto: modoReparto } as any, alcance);
-      res.status(201).json({ status: 'success', data });
+      const datos = { ...body, modo_reparto: modoReparto } as Parameters<OperacionService['crear']>[2];
+      const data = id
+        ? await service.modificar(tenantId, authId, id, datos, alcance, convertir)
+        : await service.crear(tenantId, authId, datos, alcance);
+      res.status(id && !convertir ? 200 : 201).json(successResponse(data));
     } catch (error: unknown) {
       if (error instanceof ConflictError) {
         res.status(409).json(errorResponse(error.message));

@@ -12,6 +12,7 @@ const TIPO_NOMBRE: Record<string, OperacionCrearData['tipo']> = {
   venta: 'Venta',
   traslado: 'Traslado',
   movimiento: 'Movimiento',
+  ajuste: 'Ajuste',
 };
 
 export class OperacionService {
@@ -72,6 +73,21 @@ export class OperacionService {
   ) {
     const tipo = TIPO_NOMBRE[body.tipo];
     return this.repo.crear(tenantId, authId, { ...body, tipo }, alcance);
+  }
+
+  async modificar(
+    tenantId: string, authId: string, id: string, body: Omit<OperacionCrearData, 'tipo'> & { tipo: string },
+    alcance: SucursalAlcance, convertir: boolean
+  ) {
+    return this.repo.modificar(tenantId, authId, id, { ...body, tipo: TIPO_NOMBRE[body.tipo] }, alcance, convertir);
+  }
+
+  async destinosTraslado(alcance: SucursalAlcance) {
+    return alcance.sucursalesActivasIds.length ? this.repo.destinosTraslado(alcance.tenantId) : [];
+  }
+
+  async confirmarTraslado(id: string, alcance: SucursalAlcance, etapa: 'despachar' | 'recibir') {
+    return this.repo.confirmarTraslado(alcance.tenantId, id, alcance, etapa);
   }
 
   async cancelar(tenantId: string, authId: string, id: string, alcance?: SucursalAlcance) {

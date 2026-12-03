@@ -14,6 +14,7 @@ interface EvaluarOperacionBody {
   clienteId?: string | null;
   items: EvaluarItemInput[];
   cotizacionVersion?: string;
+  paraVenta?: boolean;
 }
 
 export class DescuentoEngineController {
@@ -53,7 +54,7 @@ export class DescuentoEngineController {
   ): Promise<void> => {
     try {
       const alcance = req.alcance!;
-      const { sucursalId, clienteId, items, cotizacionVersion } = req.body;
+      const { sucursalId, clienteId, items, cotizacionVersion, paraVenta } = req.body;
 
       if (!sucursalId) {
         res.status(400).json(errorResponse('El campo "sucursalId" es obligatorio.'));
@@ -70,7 +71,8 @@ export class DescuentoEngineController {
         sucursalId,
         clienteId,
         items,
-        cotizacionVersion
+        cotizacionVersion,
+        ...(paraVenta === true && !clienteId ? [{ consumidorFinal: true }] : [])
       );
 
       res.status(200).json(successResponse(resultado));

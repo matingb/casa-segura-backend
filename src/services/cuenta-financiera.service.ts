@@ -29,6 +29,7 @@ export class CuentaFinancieraService {
 
   async update(tenantId: string, id: string, data: {
     nombre?: string;
+    activa?: boolean;
     saldo_inicial?: number;
     porcentaje_extra?: number;
   }) {
