@@ -1,4 +1,4 @@
-import { ClienteRepository, ClienteData, ClienteFiltros } from '../repositories/cliente.repository';
+import { ClienteRepository, ClienteData, ClienteFiltros, ClienteRegionPorSucursal } from '../repositories/cliente.repository';
 import { BusinessError } from '../utils/errors';
 import { exigirSucursal, SucursalAlcance } from './sucursal-alcance.service';
 import { normalizarProvincia, PROVINCIAS_ARGENTINAS } from '../utils/provincias-argentina';
@@ -48,8 +48,8 @@ export class ClienteService {
     if (data.sucursal_ids?.some((sucursalId) => typeof sucursalId !== 'string')) {
       throw new BusinessError('La lista de puntos de venta no es válida.');
     }
-    // En el alta la sucursal es obligatoria: un cliente sin sucursal no lo atiende nadie.
-    const sucursales = data.sucursal_ids ?? [];
+    // En el alta la sucursal y su región son obligatorias: un cliente sin sucursal no lo atiende nadie.
+    const sucursales = [...new Set(data.sucursal_ids ?? [])];
     if (alcance) {
       for (const sucursalId of sucursales) exigirSucursal(alcance, sucursalId, true);
     }
@@ -57,9 +57,11 @@ export class ClienteService {
     if (sucursales.length === 0) {
       throw new BusinessError('El cliente debe estar asociado al menos a una sucursal.');
     }
+    const regiones = this.normalizarRegionesPorSucursal(data.regiones_por_sucursal, sucursales, true);
     await this.validarSucursales(sucursales, tenantId);
+    await this.validarRegiones(regiones, tenantId);
     return this.clienteRepository.create(
-      { ...data, tenant_id: tenantId },
+      { ...data, sucursal_ids: sucursales, regiones_por_sucursal: regiones, tenant_id: tenantId },
       alcance?.sucursalIds,
       alcance?.sucursalesActivasIds
     );
@@ -69,11 +71,21 @@ export class ClienteService {
     const cliente = await this.clienteRepository.findById(id, tenantId, alcance?.sucursalIds);
     if (!cliente) return null;
     data = this.normalizarProvinciaCliente(data, cliente.provincia);
+    if (data.regiones_por_sucursal !== undefined) {
+      const sucursalesObjetivo = data.sucursal_ids !== undefined
+        ? [...new Set(data.sucursal_ids)]
+        : undefined;
+      data = {
+        ...data,
+        regiones_por_sucursal: this.normalizarRegionesPorSucursal(data.regiones_por_sucursal, sucursalesObjetivo, false),
+      };
+    }
     if (alcance) {
       if (data.sucursal_ids !== undefined && (!Array.isArray(data.sucursal_ids) || data.sucursal_ids.some((sucursalId) => typeof sucursalId !== 'string'))) {
         throw new BusinessError('La lista de puntos de venta no es válida.');
       }
       for (const sucursalId of data.sucursal_ids ?? []) exigirSucursal(alcance, sucursalId);
+      for (const item of data.regiones_por_sucursal ?? []) exigirSucursal(alcance, item.sucursal_id);
       this.validar(data);
       return this.clienteRepository.updateEnAlcance(
         id, data, tenantId, alcance.sucursalIds, alcance.sucursalesActivasIds, alcance.authId
@@ -124,6 +136,54 @@ export class ClienteService {
     const invalidas = await this.clienteRepository.sucursalesInvalidas(sucursalIds, tenantId);
     if (invalidas.length > 0) {
       throw new BusinessError('Alguna de las sucursales seleccionadas no existe.');
+    }
+  }
+
+  private normalizarRegionesPorSucursal(
+    valor: unknown,
+    sucursales: string[] | undefined,
+    exigirParaTodas: boolean
+  ): ClienteRegionPorSucursal[] {
+    if (valor === undefined) {
+      if (exigirParaTodas) {
+        throw new BusinessError('Seleccioná una región para cada sucursal del cliente.');
+      }
+      return [];
+    }
+    if (!Array.isArray(valor)) {
+      throw new BusinessError('La lista de regiones por sucursal no es válida.');
+    }
+    const porSucursal = new Map<string, string>();
+    for (const item of valor) {
+      if (!item || typeof item !== 'object') {
+        throw new BusinessError('La lista de regiones por sucursal no es válida.');
+      }
+      const { sucursal_id, region_id } = item as Partial<ClienteRegionPorSucursal>;
+      if (typeof sucursal_id !== 'string' || !sucursal_id || typeof region_id !== 'string' || !region_id) {
+        throw new BusinessError('Seleccioná una región válida para cada sucursal del cliente.');
+      }
+      if (porSucursal.has(sucursal_id)) {
+        throw new BusinessError('Solo se puede asignar una región por sucursal.');
+      }
+      if (sucursales && !sucursales.includes(sucursal_id)) {
+        throw new BusinessError('La región indicada corresponde a una sucursal no seleccionada.');
+      }
+      porSucursal.set(sucursal_id, region_id);
+    }
+    if (exigirParaTodas && sucursales) {
+      for (const sucursalId of sucursales) {
+        if (!porSucursal.has(sucursalId)) {
+          throw new BusinessError('Seleccioná una región para cada sucursal del cliente.');
+        }
+      }
+    }
+    return Array.from(porSucursal.entries()).map(([sucursal_id, region_id]) => ({ sucursal_id, region_id }));
+  }
+
+  private async validarRegiones(regiones: ClienteRegionPorSucursal[], tenantId: string) {
+    const invalidas = await this.clienteRepository.regionesInvalidas(regiones, tenantId);
+    if (invalidas.length > 0) {
+      throw new BusinessError('La región seleccionada no pertenece a la sucursal o no está activa.');
     }
   }
 

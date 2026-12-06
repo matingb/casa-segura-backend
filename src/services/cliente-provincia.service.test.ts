@@ -10,6 +10,7 @@ describe('Provincia del cliente', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(ClienteRepository.prototype.sucursalesInvalidas).mockResolvedValue([]);
+    vi.mocked(ClienteRepository.prototype.regionesInvalidas).mockResolvedValue([]);
     vi.mocked(ClienteRepository.prototype.findById).mockResolvedValue({ id: 'c1', provincia: 'Buenos Aires' });
   });
 
@@ -21,14 +22,24 @@ describe('Provincia del cliente', () => {
   });
 
   it('normaliza la provincia al crear', async () => {
-    await service.createCliente({ nombre: 'Cliente', provincia: 'cordoba', sucursal_ids: ['s1'] }, 'tenant');
+    await service.createCliente({
+      nombre: 'Cliente',
+      provincia: 'cordoba',
+      sucursal_ids: ['s1'],
+      regiones_por_sucursal: [{ sucursal_id: 's1', region_id: 'r1' }],
+    }, 'tenant');
     expect(ClienteRepository.prototype.create).toHaveBeenCalledWith(
       expect.objectContaining({ provincia: 'Córdoba' }), undefined, undefined,
     );
   });
 
   it('rechaza texto libre inválido al crear y editar', async () => {
-    await expect(service.createCliente({ nombre: 'Cliente', provincia: 'Rosario', sucursal_ids: ['s1'] }, 'tenant'))
+    await expect(service.createCliente({
+      nombre: 'Cliente',
+      provincia: 'Rosario',
+      sucursal_ids: ['s1'],
+      regiones_por_sucursal: [{ sucursal_id: 's1', region_id: 'r1' }],
+    }, 'tenant'))
       .rejects.toThrow('Seleccioná una provincia argentina válida');
     await expect(service.updateCliente('c1', { provincia: 'Rosario' }, 'tenant'))
       .rejects.toThrow('Seleccioná una provincia argentina válida');

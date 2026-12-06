@@ -32,6 +32,11 @@ const SORTABLE_COLUMNS: Record<string, string> = {
 
 export type TipoCliente = 'persona' | 'empresa';
 
+export interface ClienteRegionPorSucursal {
+  sucursal_id: string;
+  region_id: string;
+}
+
 export interface ClienteData {
   tenant_id: string;
   nombre: string;
@@ -51,6 +56,7 @@ export interface ClienteData {
   observaciones?: string | null;
   activo?: boolean;
   sucursal_ids?: string[];
+  regiones_por_sucursal?: ClienteRegionPorSucursal[];
 }
 
 const SEARCHABLE_COLUMNS = [
@@ -68,18 +74,36 @@ const SEARCHABLE_COLUMNS = [
  */
 const SUCURSALES_SELECT = `
   COALESCE((
-    SELECT json_agg(json_build_object('id', s.id, 'nombre', s.nombre) ORDER BY s.nombre)
+    SELECT json_agg(
+      json_build_object(
+        'id', s.id,
+        'nombre', s.nombre,
+        'region_id', cr.region_id,
+        'region_nombre', r.nombre
+      ) ORDER BY s.nombre
+    )
     FROM public.cliente_sucursal cs
     JOIN public.sucursal s ON s.id = cs.sucursal_id
+    LEFT JOIN public.cliente_region cr ON cr.cliente_id = cs.cliente_id AND cr.sucursal_id = cs.sucursal_id
+    LEFT JOIN public.region r ON r.id = cr.region_id
     WHERE cs.cliente_id = c.id
   ), '[]'::json) AS sucursales
 `;
 
 const sucursalesSelect = (scopeParam?: string) => `
   COALESCE((
-    SELECT json_agg(json_build_object('id', s.id, 'nombre', s.nombre) ORDER BY s.nombre)
+    SELECT json_agg(
+      json_build_object(
+        'id', s.id,
+        'nombre', s.nombre,
+        'region_id', cr.region_id,
+        'region_nombre', r.nombre
+      ) ORDER BY s.nombre
+    )
     FROM public.cliente_sucursal cs
     JOIN public.sucursal s ON s.id = cs.sucursal_id
+    LEFT JOIN public.cliente_region cr ON cr.cliente_id = cs.cliente_id AND cr.sucursal_id = cs.sucursal_id
+    LEFT JOIN public.region r ON r.id = cr.region_id
     WHERE cs.cliente_id = c.id ${scopeParam ? `AND cs.sucursal_id = ANY(${scopeParam}::uuid[])` : ''}
   ), '[]'::json) AS sucursales
 `;
@@ -344,8 +368,28 @@ export class ClienteRepository {
     return sucursalIds.filter((id) => !validas.has(id));
   }
 
+  /**
+   * Verifica que cada par (sucursal, región) exista en `region_sucursal` para
+   * una región activa de la empresa.
+   */
+  async regionesInvalidas(regiones: ClienteRegionPorSucursal[], tenantId: string): Promise<ClienteRegionPorSucursal[]> {
+    if (regiones.length === 0) return [];
+    const sucursalIds = regiones.map((r) => r.sucursal_id);
+    const regionIds = regiones.map((r) => r.region_id);
+    const { rows } = await pool.query(
+      `SELECT rs.sucursal_id, rs.region_id
+       FROM public.region_sucursal rs
+       JOIN public.region r ON r.id = rs.region_id AND r.tenant_id = $1 AND r.activo = TRUE
+       JOIN unnest($2::uuid[], $3::uuid[]) AS req(sucursal_id, region_id)
+         ON req.sucursal_id = rs.sucursal_id AND req.region_id = rs.region_id`,
+      [tenantId, sucursalIds, regionIds]
+    );
+    const validos = new Set(rows.map((r) => `${r.sucursal_id}:${r.region_id}`));
+    return regiones.filter((r) => !validos.has(`${r.sucursal_id}:${r.region_id}`));
+  }
+
   async create(data: ClienteData, sucursalIdsPermitidas?: string[], sucursalIdsActivas?: string[]) {
-    const { sucursal_ids = [], ...cliente } = data;
+    const { sucursal_ids = [], regiones_por_sucursal = [], ...cliente } = data;
 
     return withTransaction(async (client) => {
       if (sucursalIdsPermitidas) {
@@ -391,12 +435,13 @@ export class ClienteRepository {
       );
       const creado = rows[0];
       await this.reemplazarSucursales(client, creado.id, sucursal_ids);
+      await this.guardarRegionesPorSucursal(client, creado.id, cliente.tenant_id, regiones_por_sucursal);
       return this.conSucursales(client, creado.id, cliente.tenant_id);
     });
   }
 
   async update(id: string, data: Partial<ClienteData>, tenantId: string) {
-    const { sucursal_ids, ...cliente } = data;
+    const { sucursal_ids, regiones_por_sucursal, ...cliente } = data;
 
     const fields = [
       'nombre', 'tipo_cliente', 'razon_social', 'nombre_contacto',
@@ -416,7 +461,7 @@ export class ClienteRepository {
       }
     }
 
-    if (updates.length === 0 && sucursal_ids === undefined) return null;
+    if (updates.length === 0 && sucursal_ids === undefined && regiones_por_sucursal === undefined) return null;
 
     return withTransaction(async (client) => {
       if (updates.length > 0) {
@@ -439,6 +484,15 @@ export class ClienteRepository {
 
       if (sucursal_ids !== undefined) {
         await this.reemplazarSucursales(client, id, sucursal_ids);
+        await client.query(
+          'DELETE FROM public.cliente_region WHERE cliente_id = $1 AND NOT (sucursal_id = ANY($2::uuid[]))',
+          [id, sucursal_ids]
+        );
+        await client.query('UPDATE public.cliente SET updated_at = NOW() WHERE id = $1', [id]);
+      }
+
+      if (regiones_por_sucursal !== undefined) {
+        await this.guardarRegionesPorSucursal(client, id, tenantId, regiones_por_sucursal);
         await client.query('UPDATE public.cliente SET updated_at = NOW() WHERE id = $1', [id]);
       }
 
@@ -456,7 +510,7 @@ export class ClienteRepository {
     authId: string
   ): Promise<{ cliente: any | null; acceso_revocado: boolean } | null> {
     if (sucursalIdsPermitidas.length === 0) return null;
-    const { sucursal_ids, ...cliente } = data;
+    const { sucursal_ids, regiones_por_sucursal, ...cliente } = data;
     const campos = [
       'nombre', 'tipo_cliente', 'razon_social', 'nombre_contacto', 'tipo_documento', 'nro_documento',
       'condicion_iva', 'email', 'telefono', 'direccion', 'localidad', 'provincia', 'codigo_postal',
@@ -552,6 +606,17 @@ export class ClienteRepository {
         }
       }
 
+      if (regiones_por_sucursal !== undefined) {
+        const visibles = finales.filter((sucursalId) => alcanceTransaccional.includes(sucursalId));
+        if (regiones_por_sucursal.some((item) => !alcanceTransaccional.includes(item.sucursal_id))) {
+          throw new CatalogoError('El punto de venta está fuera de tu alcance.', 'SUCURSAL_FUERA_DE_ALCANCE', 403);
+        }
+        if (regiones_por_sucursal.some((item) => !visibles.includes(item.sucursal_id))) {
+          throw new BusinessError('Alguna de las sucursales indicadas para la región no pertenece al cliente.');
+        }
+        await this.guardarRegionesPorSucursal(clientDb, id, tenantId, regiones_por_sucursal, true);
+      }
+
       const updates: string[] = [];
       const values: unknown[] = [];
       for (const campo of campos) {
@@ -560,7 +625,7 @@ export class ClienteRepository {
           updates.push(`${campo} = $${values.length}`);
         }
       }
-      if (updates.length > 0 || sucursal_ids !== undefined) {
+      if (updates.length > 0 || sucursal_ids !== undefined || regiones_por_sucursal !== undefined) {
         updates.push('updated_at = NOW()');
         await clientDb.query(
           `UPDATE public.cliente SET ${updates.join(', ')} WHERE id = $${values.length + 1} AND tenant_id = $${values.length + 2}`,
@@ -599,6 +664,35 @@ export class ClienteRepository {
     );
     if (!rows[0]) return null;
     return this.findById(id, tenantId, sucursalIds);
+  }
+
+  private async guardarRegionesPorSucursal(
+    client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
+    clienteId: string,
+    tenantId: string,
+    regiones: ClienteRegionPorSucursal[],
+    permitirExistenteInactiva = false
+  ) {
+    for (const item of regiones) {
+      const { rows } = await client.query(
+        `INSERT INTO public.cliente_region (cliente_id, sucursal_id, region_id)
+         SELECT $1, rs.sucursal_id, rs.region_id
+         FROM public.region_sucursal rs
+         JOIN public.region r ON r.id = rs.region_id AND r.tenant_id = $4
+         LEFT JOIN public.cliente_region actual
+           ON actual.cliente_id = $1 AND actual.sucursal_id = rs.sucursal_id AND actual.region_id = rs.region_id
+         WHERE rs.sucursal_id = $2
+           AND rs.region_id = $3
+           AND (r.activo = TRUE OR ($5::boolean AND actual.id IS NOT NULL))
+         ON CONFLICT (cliente_id, sucursal_id)
+         DO UPDATE SET region_id = EXCLUDED.region_id
+         RETURNING id`,
+        [clienteId, item.sucursal_id, item.region_id, tenantId, permitirExistenteInactiva]
+      );
+      if (rows.length === 0) {
+        throw new BusinessError('La región seleccionada no pertenece a la sucursal o no está disponible.');
+      }
+    }
   }
 
   private async reemplazarSucursales(
