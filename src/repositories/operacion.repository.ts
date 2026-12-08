@@ -12,6 +12,7 @@ import { ModoReparto, CuentaRepartoResuelta, ResultadoReparto, resolverReparto }
 import { calcularPrecioMinimo } from '../utils/cascada-descuentos';
 import { costoArsVigente } from '../utils/moneda';
 import { SucursalAlcance, exigirSucursal } from '../services/sucursal-alcance.service';
+import { calcularEstadoComprasLinea, recalcularCabeceraPedidoEnTx } from '../utils/reposicion-estados';
 
 export interface OperacionFiltros {
   tipo?: string;
@@ -897,6 +898,9 @@ export class OperacionRepository {
          WHERE id = $1`,
         [id, canceladorSucursal, cancelador]
       );
+      if (esCompra) {
+        await this.revertirAsignacionesCompraCancelada(client, id);
+      }
     });
     return this.findById(tenantId, id, alcance);
   }
@@ -1443,7 +1447,8 @@ export class OperacionRepository {
     if (pedidoId) {
       const { rows } = await client.query(
         `SELECT id FROM public.pedido_reposicion
-         WHERE id = $1 AND tenant_id = $2 AND sucursal_id = $3 AND estado IN ('pendiente', 'parcial')
+         WHERE id = $1 AND tenant_id = $2 AND sucursal_id = $3
+           AND estado NOT IN ('recibido', 'completado', 'cancelado')
          FOR UPDATE`,
         [pedidoId, tenantId, sucursalId]
       );
@@ -1452,9 +1457,11 @@ export class OperacionRepository {
 
     const cantidades = new Map(data.items.map((item) => [item.operacion_detalle_id, item.cantidad]));
     const { rows: detalles } = await client.query(
-      `SELECT od.id, od.cantidad, od.cantidad_impactada_stock, p.nombre, ps.id AS stock_id
+      `SELECT od.id, od.producto_id, od.cantidad, od.cantidad_impactada_stock, p.nombre,
+              ps.id AS stock_id, s.es_central AS es_central_destino
        FROM public.operacion_detalle od
        JOIN public.producto p ON p.id = od.producto_id AND p.tenant_id = $3
+       JOIN public.sucursal s ON s.id = $4 AND s.tenant_id = $3
        LEFT JOIN public.producto_sucursal ps
          ON ps.producto_id = od.producto_id AND ps.sucursal_id = $4 AND ps.deleted_at IS NULL
        WHERE od.operacion_id = $1 AND od.id = ANY($2::uuid[])
@@ -1466,21 +1473,90 @@ export class OperacionRepository {
     }
 
     let lineasAplicadasAlPedido = 0;
+    const pedidosConvertidosEnCentral = new Set<string>();
     for (const detalle of detalles) {
       const cantidad = cantidades.get(detalle.id)!;
       if (!Number.isInteger(cantidad) || cantidad <= 0
           || cantidad > Number(detalle.cantidad) - Number(detalle.cantidad_impactada_stock)) {
         throw new BusinessError(`La cantidad recibida de ${detalle.nombre} supera las unidades pendientes o no es válida.`);
       }
-      if (!detalle.stock_id) {
+      let stockId = detalle.stock_id as string | null;
+      const esCentralDestino = detalle.es_central_destino === true;
+      if (!stockId && esCentralDestino && detalle.producto_id) {
+        const { rows: creadoRows } = await client.query(
+          `INSERT INTO public.producto_sucursal (producto_id, sucursal_id, habilitado)
+           VALUES ($1, $2, TRUE)
+           ON CONFLICT (producto_id, sucursal_id)
+           DO UPDATE SET deleted_at = NULL, habilitado = TRUE, updated_at = NOW()
+           RETURNING id`,
+          [detalle.producto_id, sucursalId]
+        );
+        stockId = creadoRows[0]?.id ?? null;
+      }
+      if (!stockId) {
         throw new BusinessError(`El producto ${detalle.nombre} no está habilitado en la sucursal de recepción.`);
       }
-      const stock = await client.query(
-        `UPDATE public.producto_sucursal
-         SET cantidad_disponible = cantidad_disponible + $2, updated_at = NOW()
-         WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
-        [detalle.stock_id, cantidad]
-      );
+
+      let totalConvertidoAReserva = 0;
+      if (esCentralDestino) {
+        const { rows: asignaciones } = await client.query(
+          `SELECT prca.id,
+                  prca.pedido_reposicion_detalle_id,
+                  prca.cantidad_asignada,
+                  prca.cantidad_ingresada,
+                  prd.pedido_reposicion_id
+           FROM public.pedido_reposicion_compra_asignacion prca
+           JOIN public.pedido_reposicion_detalle prd ON prd.id = prca.pedido_reposicion_detalle_id
+           JOIN public.pedido_reposicion pr ON pr.id = prd.pedido_reposicion_id
+           WHERE prca.operacion_detalle_id = $1
+             AND prca.cantidad_ingresada < prca.cantidad_asignada
+             AND pr.estado <> 'cancelado'
+           ORDER BY pr.fecha ASC, pr.numero ASC, prca.id ASC
+           FOR UPDATE OF prca, prd`,
+          [detalle.id]
+        );
+        let restante = cantidad;
+        for (const asig of asignaciones) {
+          if (restante <= 0) break;
+          const pendienteAsig = Number(asig.cantidad_asignada) - Number(asig.cantidad_ingresada);
+          const delta = Math.min(restante, pendienteAsig);
+          if (delta <= 0) continue;
+
+          await client.query(
+            `UPDATE public.pedido_reposicion_compra_asignacion
+             SET cantidad_ingresada = cantidad_ingresada + $1
+             WHERE id = $2`,
+            [delta, asig.id]
+          );
+          await client.query(
+            `UPDATE public.pedido_reposicion_detalle
+             SET cantidad_en_compra = GREATEST(0, cantidad_en_compra - $1),
+                 cantidad_asignada  = LEAST(cantidad, cantidad_asignada + $1)
+             WHERE id = $2`,
+            [delta, asig.pedido_reposicion_detalle_id]
+          );
+          restante -= delta;
+          totalConvertidoAReserva += delta;
+          pedidosConvertidosEnCentral.add(asig.pedido_reposicion_id as string);
+        }
+      }
+
+      const excedenteDisponible = cantidad - totalConvertidoAReserva;
+      const stock = totalConvertidoAReserva > 0
+        ? await client.query(
+            `UPDATE public.producto_sucursal
+             SET cantidad_disponible = cantidad_disponible + $2,
+                 cantidad_reservada  = cantidad_reservada + $3,
+                 updated_at = NOW()
+             WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+            [stockId, excedenteDisponible, totalConvertidoAReserva]
+          )
+        : await client.query(
+            `UPDATE public.producto_sucursal
+             SET cantidad_disponible = cantidad_disponible + $2, updated_at = NOW()
+             WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+            [stockId, cantidad]
+          );
       if (!stock.rows[0]) throw new ConflictError('El producto dejó de estar habilitado en la sucursal.');
       await client.query(
         `UPDATE public.operacion_detalle
@@ -1496,9 +1572,37 @@ export class OperacionRepository {
            WHERE pedido_reposicion_id = $5 AND producto_sucursal_id = $2
          ), $6, $7)
          RETURNING pedido_reposicion_id`,
-        [detalle.id, detalle.stock_id, alcance.usuarioId, cantidad, pedidoId ?? null, solicitudId ?? null, firma]
+        [detalle.id, stockId, alcance.usuarioId, cantidad, pedidoId ?? null, solicitudId ?? null, firma]
       );
-      if (recepcion.rows[0].pedido_reposicion_id) lineasAplicadasAlPedido++;
+      if (recepcion.rows[0].pedido_reposicion_id) {
+        lineasAplicadasAlPedido++;
+        await client.query(
+          `UPDATE public.pedido_reposicion_detalle
+           SET cantidad_recibida  = LEAST(cantidad, cantidad_recibida + $1),
+               cantidad_enviada   = LEAST(cantidad, GREATEST(cantidad_enviada, LEAST(cantidad, cantidad_recibida + $1))),
+               cantidad_asignada  = LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1))),
+               cantidad_en_compra = LEAST(
+                 cantidad_en_compra,
+                 cantidad - LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1)))
+               ),
+               estado_compras = CASE
+                 WHEN LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1))) >= cantidad
+                   THEN 'procesado_compra'
+                 ELSE 'procesado_parcial'
+               END,
+               procesado_compras_at = CASE
+                 WHEN LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1))) >= cantidad
+                   THEN COALESCE(procesado_compras_at, NOW())
+                 ELSE procesado_compras_at
+               END
+           WHERE pedido_reposicion_id = $2 AND producto_sucursal_id = $3`,
+          [cantidad, pedidoId, stockId]
+        );
+      }
+    }
+
+    for (const pid of pedidosConvertidosEnCentral) {
+      await recalcularCabeceraPedidoEnTx(client, pid);
     }
 
     if (pedidoId) {
@@ -1703,7 +1807,7 @@ export class OperacionRepository {
          JOIN public.producto_sucursal ps ON ps.id = prd.producto_sucursal_id
          JOIN public.producto_sucursal origen ON origen.producto_id = ps.producto_id
          WHERE pr.id = $1 AND pr.tenant_id = $2 AND pr.sucursal_id = $3
-           AND pr.estado IN ('pendiente', 'parcial') AND origen.id = ANY($4::uuid[])
+           AND pr.estado NOT IN ('recibido', 'completado', 'cancelado') AND origen.id = ANY($4::uuid[])
          LIMIT 1`,
         [pedidoId, tenantId, destino, data.items?.map((item) => item.producto_sucursal_id)]
       );
@@ -1749,6 +1853,80 @@ export class OperacionRepository {
       if (traslado.pedido_reposicion_id) {
         await client.query('SELECT id FROM public.pedido_reposicion WHERE id = $1 FOR UPDATE', [traslado.pedido_reposicion_id]);
       }
+
+      if (!despacho) {
+        const { rows: [remitoReposicion] } = await client.query<{ id: string; pedido_reposicion_id: string }>(
+          'SELECT id, pedido_reposicion_id FROM public.pedido_reposicion_remito WHERE traslado_operacion_id = $1 FOR UPDATE',
+          [id]
+        );
+        if (remitoReposicion) {
+          const { rows: remitoLineas } = await client.query<{
+            id: string;
+            pedido_reposicion_detalle_id: string;
+            operacion_detalle_id: string;
+            cantidad_enviada: number;
+            cantidad_recibida: number;
+            producto_sucursal_id: string;
+          }>(
+            `SELECT prrd.id,
+                    prrd.pedido_reposicion_detalle_id,
+                    prrd.operacion_detalle_id,
+                    prrd.cantidad_enviada,
+                    prrd.cantidad_recibida,
+                    prd.producto_sucursal_id
+             FROM public.pedido_reposicion_remito_detalle prrd
+             JOIN public.pedido_reposicion_detalle prd ON prd.id = prrd.pedido_reposicion_detalle_id
+             WHERE prrd.remito_id = $1
+             ORDER BY prrd.id
+             FOR UPDATE OF prrd, prd`,
+            [remitoReposicion.id]
+          );
+          const pendientes = remitoLineas
+            .map((linea) => ({
+              ...linea,
+              pendiente: Math.max(0, Number(linea.cantidad_enviada) - Number(linea.cantidad_recibida)),
+            }))
+            .filter((linea) => linea.pendiente > 0);
+          if (pendientes.length > 0) {
+            const lineasDoc = await this.moverStock(
+              client,
+              pendientes.map((linea) => ({
+                producto_sucursal_id: linea.producto_sucursal_id,
+                cantidad: linea.pendiente,
+              })),
+              1
+            );
+            for (const linea of pendientes) {
+              await client.query(
+                'UPDATE public.pedido_reposicion_remito_detalle SET cantidad_recibida = cantidad_enviada WHERE id = $1',
+                [linea.id]
+              );
+              await client.query(
+                `UPDATE public.operacion_detalle
+                 SET cantidad_impactada_stock = cantidad_impactada_stock + $1,
+                     ultima_modificacion_stock_at = NOW()
+                 WHERE id = $2`,
+                [linea.pendiente, linea.operacion_detalle_id]
+              );
+              await client.query(
+                `UPDATE public.pedido_reposicion_detalle
+                 SET cantidad_recibida = LEAST(cantidad, cantidad_recibida + $1)
+                 WHERE id = $2`,
+                [linea.pendiente, linea.pedido_reposicion_detalle_id]
+              );
+            }
+            await this.documentar(client, tenantId, id, alcance.usuarioId, sucursal, 'INGRESO_TRASLADO', lineasDoc);
+          }
+          await client.query(
+            'UPDATE public.traslado SET etapa = $2, flete_pendiente = NULL WHERE operacion_id = $1',
+            [id, 'RECIBIDO']
+          );
+          await this.marcarImpacto(client, id);
+          await recalcularCabeceraPedidoEnTx(client, remitoReposicion.pedido_reposicion_id);
+          return;
+        }
+      }
+
       const { rows: items } = await client.query<OperacionItemInput>(
         'SELECT producto_sucursal_id, cantidad FROM public.operacion_detalle WHERE operacion_id = $1', [id]
       );
@@ -1767,39 +1945,100 @@ export class OperacionRepository {
       );
       await this.marcarImpacto(client, id);
       if (!despacho && traslado.pedido_reposicion_id) {
+        for (const item of destinoItems) {
+          await client.query(
+            `UPDATE public.pedido_reposicion_detalle
+             SET cantidad_recibida  = LEAST(cantidad, cantidad_recibida + $1),
+                 cantidad_enviada   = LEAST(cantidad, GREATEST(cantidad_enviada, LEAST(cantidad, cantidad_recibida + $1))),
+                 cantidad_asignada  = LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1))),
+                 cantidad_en_compra = LEAST(
+                   cantidad_en_compra,
+                   cantidad - LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1)))
+                 ),
+                 estado_compras = CASE
+                   WHEN LEAST(cantidad, GREATEST(cantidad_asignada, LEAST(cantidad, cantidad_recibida + $1))) >= cantidad
+                     THEN 'procesado_stock'
+                   ELSE 'procesado_parcial'
+                 END
+             WHERE pedido_reposicion_id = $2 AND producto_sucursal_id = $3`,
+            [item.cantidad, traslado.pedido_reposicion_id, item.producto_sucursal_id]
+          );
+        }
         await this.actualizarEstadoPedido(client, traslado.pedido_reposicion_id);
       }
     });
     return this.findById(tenantId, id, alcance);
   }
 
-  private async actualizarEstadoPedido(client: PoolClient, pedidoId: string) {
-    await client.query(
-      `WITH totales AS (
-         SELECT prd.cantidad,
-           COALESCE((
-             SELECT SUM(cr.cantidad) FROM public.compra_recepcion cr
-             JOIN public.operacion_detalle od ON od.id = cr.operacion_detalle_id
-             JOIN public.operacion o ON o.id = od.operacion_id AND o.cancelled_at IS NULL
-             WHERE cr.pedido_reposicion_id = $1 AND cr.producto_sucursal_id = prd.producto_sucursal_id
-           ), 0) + COALESCE((
-             SELECT SUM(od.cantidad) FROM public.traslado t
-             JOIN public.operacion_detalle od ON od.operacion_id = t.operacion_id
-             JOIN public.producto_sucursal origen ON origen.id = od.producto_sucursal_id
-             WHERE t.pedido_reposicion_id = $1 AND t.etapa = 'RECIBIDO'
-               AND origen.producto_id = destino.producto_id
-           ), 0) AS cantidad_recibida
-         FROM public.pedido_reposicion_detalle prd
-         JOIN public.producto_sucursal destino ON destino.id = prd.producto_sucursal_id
-         WHERE prd.pedido_reposicion_id = $1
-       )
-       UPDATE public.pedido_reposicion
-       SET estado = (SELECT CASE WHEN bool_and(cantidad_recibida >= cantidad) THEN 'completado'
-                               WHEN bool_or(cantidad_recibida > 0) THEN 'parcial' ELSE 'pendiente' END FROM totales),
-           updated_at = NOW()
-       WHERE id = $1 AND estado <> 'cancelado'`,
-      [pedidoId]
+  private async revertirAsignacionesCompraCancelada(client: PoolClient, operacionId: string) {
+    const { rows: asignaciones } = await client.query<{
+      id: string;
+      pedido_reposicion_detalle_id: string;
+      cantidad_asignada: number;
+      pedido_reposicion_id: string;
+      cantidad: number;
+      linea_asignada: number;
+      linea_en_compra: number;
+      estado_compras: 'pendiente' | 'procesado_stock' | 'procesado_compra' | 'procesado_parcial';
+    }>(
+      `SELECT prca.id,
+              prca.pedido_reposicion_detalle_id,
+              prca.cantidad_asignada,
+              prd.pedido_reposicion_id,
+              prd.cantidad,
+              prd.cantidad_asignada AS linea_asignada,
+              prd.cantidad_en_compra AS linea_en_compra,
+              prd.estado_compras
+       FROM public.pedido_reposicion_compra_asignacion prca
+       JOIN public.operacion_detalle od ON od.id = prca.operacion_detalle_id
+       JOIN public.pedido_reposicion_detalle prd ON prd.id = prca.pedido_reposicion_detalle_id
+       WHERE od.operacion_id = $1
+       ORDER BY prd.id
+       FOR UPDATE OF prca, prd`,
+      [operacionId]
     );
+    if (asignaciones.length === 0) return;
+
+    const pedidosAfectados = new Set<string>();
+    for (const fila of asignaciones) {
+      const nuevoEnCompra = Math.max(0, Number(fila.linea_en_compra) - Number(fila.cantidad_asignada));
+      const nuevoEstadoCompras = calcularEstadoComprasLinea(
+        Number(fila.cantidad),
+        Number(fila.linea_asignada),
+        nuevoEnCompra,
+        'liberacion',
+        fila.estado_compras
+      );
+      await client.query(
+        `UPDATE public.pedido_reposicion_detalle
+         SET cantidad_en_compra = $1,
+             estado_compras = $2,
+             procesado_compras_at = CASE WHEN $2 IN ('procesado_stock', 'procesado_compra') THEN procesado_compras_at ELSE NULL END
+         WHERE id = $3`,
+        [nuevoEnCompra, nuevoEstadoCompras, fila.pedido_reposicion_detalle_id]
+      );
+      pedidosAfectados.add(fila.pedido_reposicion_id);
+    }
+
+    await client.query(
+      `DELETE FROM public.pedido_reposicion_compra_asignacion
+       WHERE operacion_detalle_id IN (
+         SELECT id FROM public.operacion_detalle WHERE operacion_id = $1
+       )`,
+      [operacionId]
+    );
+    await client.query(
+      'DELETE FROM public.pedido_reposicion_compra WHERE compra_operacion_id = $1',
+      [operacionId]
+    );
+
+    for (const pedidoId of pedidosAfectados) {
+      await recalcularCabeceraPedidoEnTx(client, pedidoId);
+    }
+  }
+
+  private async actualizarEstadoPedido(client: PoolClient, pedidoId: string) {
+    await recalcularCabeceraPedidoEnTx(client, pedidoId);
   }
 
   private async ajustarSaldos(

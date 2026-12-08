@@ -222,6 +222,13 @@ export class ProductoSucursalService {
     }
     // Acepta que el cliente reenvíe el PDV actual, pero no lo incluye en el UPDATE.
     delete data.sucursal_id;
+    if ('cantidad_reservada' in data && data.cantidad_reservada !== undefined) {
+      validarCantidades({ cantidad_reservada: data.cantidad_reservada });
+      if (Number(data.cantidad_reservada) !== Number(actual.cantidad_reservada ?? 0)) {
+        throw new BusinessError('La cantidad reservada se administra automáticamente desde los pedidos de reposición.');
+      }
+      delete data.cantidad_reservada;
+    }
     if (Object.keys(data).length === 0) return actual;
     if ('descuento' in data) {
       validarDescuentoProducto(data.descuento);

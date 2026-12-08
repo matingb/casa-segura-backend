@@ -137,6 +137,69 @@ describe('OperacionRepository.registrarImpactoStock', () => {
 
     expect(client.query).toHaveBeenCalledTimes(3);
   });
+
+  it('al recibir una compra en Casa Central convierte pre-asignaciones de pedidos en reserva y manda solo el excedente a disponible', async () => {
+    const client = {
+      query: vi.fn()
+        // 1. SELECT operacion FOR UPDATE
+        .mockResolvedValueOnce({ rows: [{ id: 'op-1', tipo_nombre: 'Compra', cancelled_at: null }] })
+        // 2. validarAccesoSucursales
+        .mockResolvedValueOnce({ rows: [{ id: 'sucursal-1' }] })
+        // 3. SELECT detalles con es_central_destino = true
+        .mockResolvedValueOnce({ rows: [{
+          id: 'detalle-1',
+          producto_id: 'prod-1',
+          stock_id: 'stock-central-1',
+          es_central_destino: true,
+          cantidad: 15,
+          cantidad_impactada_stock: 0,
+          nombre: 'Alambre',
+        }] })
+        // 4. SELECT pedido_reposicion_compra_asignacion FOR UPDATE (10 u. pre-asignadas)
+        .mockResolvedValueOnce({ rows: [{
+          id: 'prca-1',
+          pedido_reposicion_detalle_id: 'linea-1',
+          cantidad_asignada: 10,
+          cantidad_ingresada: 0,
+          pedido_reposicion_id: 'pr-1',
+        }] })
+        // 5. UPDATE pedido_reposicion_compra_asignacion
+        .mockResolvedValueOnce({ rows: [] })
+        // 6. UPDATE pedido_reposicion_detalle (en_compra -> asignada)
+        .mockResolvedValueOnce({ rows: [] })
+        // 7. UPDATE producto_sucursal (disponible + 5, reservada + 10)
+        .mockResolvedValueOnce({ rows: [{ id: 'stock-central-1' }] })
+        // 8. UPDATE operacion_detalle
+        .mockResolvedValueOnce({ rows: [] })
+        // 9. INSERT compra_recepcion
+        .mockResolvedValueOnce({ rows: [{ pedido_reposicion_id: null }] })
+        // 10. recalcularCabeceraPedidoEnTx
+        .mockResolvedValueOnce({ rows: [] })
+        // 11. marcarImpacto
+        .mockResolvedValueOnce({ rows: [] })
+        // 12. siguienteNumero REM
+        .mockResolvedValueOnce({ rows: [{ numero: '1' }] })
+        .mockResolvedValue({ rows: [] }),
+    } as any;
+    vi.mocked(withTransaction).mockImplementation((callback) => callback(client));
+
+    const repo = new OperacionRepository();
+    vi.spyOn(repo, 'findById').mockResolvedValue({ id: 'op-1', estado_stock: 'COMPLETO' } as any);
+
+    await repo.registrarImpactoStock('tenant-1', 'op-1', {
+      sucursal_id: 'sucursal-1',
+      items: [{ operacion_detalle_id: 'detalle-1', cantidad: 15 }],
+    }, alcanceCompra);
+
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('cantidad_reservada  = cantidad_reservada + $3'),
+      ['stock-central-1', 5, 10]
+    );
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('cantidad_en_compra = GREATEST(0, cantidad_en_compra - $1)'),
+      [10, 'linea-1']
+    );
+  });
 });
 
 describe('OperacionRepository.crear', () => {

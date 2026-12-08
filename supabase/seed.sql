@@ -592,25 +592,29 @@ VALUES
 -- =============================================================================
 -- 15. PEDIDO DE REPOSICIÓN
 -- =============================================================================
-INSERT INTO public.pedido_reposicion (id, tenant_id, sucursal_id, producto_sucursal_id, usuario_id, proveedor_id, cantidad, estado, origen)
+INSERT INTO public.pedido_reposicion (
+    id, tenant_id, sucursal_id, producto_sucursal_id, usuario_id, proveedor_id,
+    cantidad, estado, urgencia, notas, origen, fecha
+)
 VALUES (
     '00000000-0000-0000-0000-0000000000E0',
     '00000000-0000-0000-0000-000000000001',
     '00000000-0000-0000-0000-000000000021',   -- Sucursal Norte
-    '00000000-0000-0000-0000-000000000098',   -- Sensor (Sucursal Norte, sin stock)
+    '00000000-0000-0000-0000-000000000095',   -- Cámara Exterior (Sucursal Norte)
     '00000000-0000-0000-0000-000000000012',   -- Donatella
     '00000000-0000-0000-0000-000000000050',   -- Dahua
-    20,
-    'pendiente',
-    'manual'
+    25,
+    'sin_stock',
+    'alta',
+    'Reposición urgente por obra en ejecución',
+    'manual',
+    NOW() - INTERVAL '3 days'
 );
 
 INSERT INTO public.pedido_reposicion_detalle (pedido_reposicion_id, producto_sucursal_id, cantidad)
-VALUES (
-    '00000000-0000-0000-0000-0000000000E0',
-    '00000000-0000-0000-0000-000000000098',
-    20
-);
+VALUES
+    ('00000000-0000-0000-0000-0000000000E0', '00000000-0000-0000-0000-000000000095', 15),
+    ('00000000-0000-0000-0000-0000000000E0', '00000000-0000-0000-0000-000000000096', 10);
 
 -- =============================================================================
 -- 15b. REGIONES Y CLIENTES
@@ -826,7 +830,7 @@ BEGIN
             20,
             5,
             (v_i * 3) % 45,
-            v_i % 4
+            0
         ) RETURNING id INTO v_ps_central_id;
 
         -- Stock en Sucursal Norte (5% más caro)
@@ -853,26 +857,40 @@ BEGIN
             0
         ) RETURNING id INTO v_ps_norte_id;
 
-        -- Generar pedidos de reposición asociados
+        -- Generar pedidos de reposición asociados (PDV Sucursal Norte)
         IF (v_i % 2 = 0) THEN
-            v_pr_ps_id := CASE WHEN v_i % 4 = 0 THEN v_ps_central_id ELSE v_ps_norte_id END;
-            v_pr_cant := 10 + (v_i % 25);
+            v_pr_ps_id := v_ps_norte_id;
+            v_pr_cant := 6 + (v_i % 15);
             INSERT INTO public.pedido_reposicion (
-                tenant_id, sucursal_id, producto_sucursal_id, usuario_id, proveedor_id, cantidad, estado, origen, fecha
+                tenant_id, sucursal_id, producto_sucursal_id, usuario_id, proveedor_id,
+                cantidad, estado, urgencia, en_revision, origen, fecha
             ) VALUES (
                 v_tenant_id,
-                CASE WHEN v_i % 4 = 0 THEN v_suc_central ELSE v_suc_norte END,
+                v_suc_norte,
                 v_pr_ps_id,
                 v_user_dona,
                 CASE (v_i % 3) WHEN 0 THEN v_prov_dahua WHEN 1 THEN v_prov_hik ELSE v_prov_tech END,
                 v_pr_cant,
-                CASE (v_i % 4) WHEN 0 THEN 'pendiente' WHEN 1 THEN 'aprobado' WHEN 2 THEN 'en_camino' ELSE 'recibido' END,
+                CASE (v_i % 6) WHEN 0 THEN 'sin_stock' WHEN 2 THEN 'enviado' ELSE 'recibido' END,
+                CASE (v_i % 8) WHEN 0 THEN 'critica' WHEN 2 THEN 'alta' WHEN 4 THEN 'media' ELSE 'baja' END,
+                (v_i % 6 != 0),
                 CASE WHEN v_i % 3 = 0 THEN 'automatico' ELSE 'manual' END,
                 v_fecha
             ) RETURNING id INTO v_pr_id;
 
-            INSERT INTO public.pedido_reposicion_detalle (pedido_reposicion_id, producto_sucursal_id, cantidad)
-            VALUES (v_pr_id, v_pr_ps_id, v_pr_cant);
+            INSERT INTO public.pedido_reposicion_detalle (
+                pedido_reposicion_id, producto_sucursal_id, cantidad,
+                cantidad_asignada, cantidad_enviada, cantidad_recibida, estado_compras
+            )
+            VALUES (
+                v_pr_id,
+                v_pr_ps_id,
+                v_pr_cant,
+                CASE (v_i % 6) WHEN 0 THEN 0 ELSE v_pr_cant END,
+                CASE (v_i % 6) WHEN 0 THEN 0 ELSE v_pr_cant END,
+                CASE (v_i % 6) WHEN 0 THEN 0 WHEN 2 THEN 0 ELSE v_pr_cant END,
+                CASE (v_i % 6) WHEN 0 THEN 'pendiente' ELSE 'procesado_stock' END
+            );
         END IF;
 
         -- Generar operaciones (ventas y compras), todas saldadas y con el stock ya impactado
