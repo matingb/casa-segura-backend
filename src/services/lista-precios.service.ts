@@ -144,11 +144,15 @@ export class ListaPreciosService {
       return {
         id: row.id, productoId: row.producto_id, codigo: row.codigo, nombre: row.nombre,
         marca: row.marca, modelo: row.modelo, imagenUrl: row.imagen_url ?? '',
+        sucursalNombre: sucursales[0].nombre, activo: row.habilitado ?? true,
         tipoNombre: row.tipo_nombre ?? '', subtipoNombre: row.subtipo_nombre ?? '',
         subtipoId: row.subtipo_id ?? null, tipoId: row.tipo_id ?? null,
         monedaReferencia: moneda, importeReferencia: precio.importe_referencia, importeFinalReferencia: final.importe_referencia, estadoPrecio: precio.estado,
-        precioListaArs: precio.ars, precioFinalArs: final.ars, precioFinalUsd: final.usd,
+        precioListaArs: precio.ars, precioListaUsd: precio.usd, precioFinalArs: final.ars, precioFinalUsd: final.usd,
         descuentoTotalPorcentaje: cascada.descuentoEfectivo, iva: row.iva,
+        stockMinimo: row.stock_minimo ?? 0,
+        cantidadDisponible: row.cantidad_disponible ?? 0,
+        cantidadReservada: row.cantidad_reservada ?? 0,
         // Aunque un descuento del cliente los reemplace, se informan para simular sin él.
         descuentoCategoriaGeneral: categoriaGeneral,
         descuentoProductoGeneral: productoGeneral,
