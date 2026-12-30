@@ -85,8 +85,8 @@ export class ListaPreciosService {
     const { rows: sucursales } = await client.query('SELECT id, nombre, descuento FROM public.sucursal WHERE id = $1 AND tenant_id = $2 AND activo = TRUE', [sucursalId, tenantId]);
     if (!sucursales[0]) throw new CatalogoError('Cliente o sucursal no disponible para esta empresa.', 'CONTEXTO_INVALIDO', 404);
     const [productos, excepciones] = await Promise.all([
-      client.query(`SELECT ps.*, p.codigo, p.nombre, p.marca, p.modelo, p.subtipo_id, p.descuento_base,
-        st.tipo_id, st.nombre AS subtipo_nombre,
+      client.query(`SELECT ps.*, p.codigo, p.nombre, p.marca, p.modelo, p.imagen_url, p.subtipo_id, p.descuento_base,
+        st.tipo_id, st.nombre AS subtipo_nombre, t.nombre AS tipo_nombre,
         st.descuento_general AS subtipo_descuento_general, t.descuento_general AS tipo_descuento_general
         FROM public.producto_sucursal_catalogo ps JOIN public.producto p ON p.id = ps.producto_id
         LEFT JOIN public.subtipo st ON st.id = p.subtipo_id
@@ -143,7 +143,9 @@ export class ListaPreciosService {
       const aArs = (valor: Decimal) => moneda === 'USD' ? valor.mul(contexto.cotizacion_usd_ars!).toFixed(2) : valor.toFixed(2);
       return {
         id: row.id, productoId: row.producto_id, codigo: row.codigo, nombre: row.nombre,
-        marca: row.marca, modelo: row.modelo, subtipoNombre: row.subtipo_nombre ?? '', subtipoId: row.subtipo_id ?? null, tipoId: row.tipo_id ?? null,
+        marca: row.marca, modelo: row.modelo, imagenUrl: row.imagen_url ?? '',
+        tipoNombre: row.tipo_nombre ?? '', subtipoNombre: row.subtipo_nombre ?? '',
+        subtipoId: row.subtipo_id ?? null, tipoId: row.tipo_id ?? null,
         monedaReferencia: moneda, importeReferencia: precio.importe_referencia, importeFinalReferencia: final.importe_referencia, estadoPrecio: precio.estado,
         precioListaArs: precio.ars, precioFinalArs: final.ars, precioFinalUsd: final.usd,
         descuentoTotalPorcentaje: cascada.descuentoEfectivo, iva: row.iva,
